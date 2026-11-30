@@ -11,6 +11,8 @@ import NoteActions from "../components/NoteActions";
 import { LateSubmissionDialog, NoteHelp } from "../components/WorkerNoteDialogs";
 import { easternShiftDefaults, shiftInterval, suggestedEndDate } from "../../lib/shift-dates.mjs";
 import { noteGoalGroups } from "../../lib/goal-category-order.mjs";
+import { MileageTrips, mileageRequest, mileageSignatureImage } from "../components/Mileage";
+import { mileageService, MILEAGE_ATTESTATION, validateTrips } from "../../lib/mileage.mjs";
 
 const DEFAULT_PROMPT_LEVELS = [
   "Independent",
@@ -133,6 +135,9 @@ const [promptLevels, setPromptLevels] = useState({});
   const sigCanvasRef = useRef(null);
   const [drawnSignature, setDrawnSignature] = useState("");
   const [signatureAttested, setSignatureAttested] = useState(false);
+  const [mileageSettings, setMileageSettings] = useState(null);
+  const [mileageTrips, setMileageTrips] = useState([]);
+  const [mileageAttested, setMileageAttested] = useState(false);
 const [saving, setSaving] = useState(false);
 const [currentNoteId, setCurrentNoteId] = useState(null);
 const [hasDraft, setHasDraft] = useState(false);
@@ -140,6 +145,25 @@ const [loadingDraft, setLoadingDraft] = useState(true);
 const [draftParticipantIds, setDraftParticipantIds] = useState([]);
 const [dirty, setDirty] = useState(false);
 const shiftEndDate = endDateOverride ?? suggestedEndDate(shiftDate, timeIn, timeOut);
+const hasMileage = mileageTrips.length > 0;
+const canAddMileage = mileageSettings?.enabled && mileageSettings.ready && mileageService(service) && Boolean(shiftDate) && shiftDate === shiftEndDate;
+const mileageSignatureKey = hasMileage ? `${shiftDate}/${shiftEndDate}/${service}` : "";
+
+useEffect(() => {
+  if (!mileageSignatureKey) return;
+  setMileageAttested(false);
+  setDrawnSignature("");
+  sigCanvasRef.current?.clear();
+}, [mileageSignatureKey]);
+
+function changeMileage(trips) {
+  setMileageTrips(trips);
+  setMileageAttested(false);
+  setDirty(true);
+  setDrawnSignature("");
+  sigCanvasRef.current?.clear();
+  if (typeof trips === "function" || trips.length) setSignatureMode("draw");
+}
 
 useEffect(() => {
   if (!dirty) return;
@@ -171,6 +195,8 @@ function resetEditorForParticipant(participant) {
   setSignatureMode("typed");
   setSignatureFont("Pacifico");
   setSignatureAttested(false);
+  setMileageTrips([]);
+  setMileageAttested(false);
   setDirty(false);
   sigCanvasRef.current?.clear?.();
 }
@@ -203,6 +229,7 @@ async function openParticipant(participant, workerOverride = worker) {
   if (!participant || !workerOverride?.id) return;
   setLoadingDraft(true);
   setMessage("");
+  setMileageSettings(null);
 
   const { data: draft, error } = await supabase
     .from("service_notes")
@@ -224,6 +251,19 @@ async function openParticipant(participant, workerOverride = worker) {
     resetEditorForParticipant(participant);
   }
 
+  try {
+    const settings = await mileageRequest("worker", participant.id, { query: draft ? { noteId: draft.id } : undefined });
+    setMileageSettings(settings);
+    setMileageTrips(settings.trips.map(trip => ({ ...trip, key: crypto.randomUUID() })));
+    setMileageAttested(false);
+    if (settings.trips.length) setSignatureMode("draw");
+  } catch (mileageError) {
+    setMileageTrips([]);
+    if (mileageError.status !== 404) {
+      setMileageSettings({ failed: true });
+      setMessage("Mileage could not be loaded. Reopen the note before submitting a saved draft.");
+    }
+  }
   setLoadingDraft(false);
 }
 
@@ -445,7 +485,7 @@ function getMissingPromptLevelLabels() {
 }
 
 async function handleSubmitNote(lateSubmissionReason = "") {
-    if (saving) return;
+    if (saving || loadingDraft) return;
     if (!worker || !selectedParticipant) {
       setMessage("Missing worker or participant");
       return;
@@ -490,6 +530,19 @@ async function handleSubmitNote(lateSubmissionReason = "") {
       return;
     }
 
+    if (currentNoteId && mileageSettings?.failed) {
+      setMessage("Reopen the note before submitting so any saved mileage can be loaded.");
+      return;
+    }
+    if (hasMileage) {
+      const validation = validateTrips(mileageTrips, visibleGoals.filter(goal => selectedGoals.includes(String(goal.id))));
+      if (!canAddMileage || validation.error || !mileageAttested || signatureMode !== "draw") {
+        setMessage(!canAddMileage ? "Remove mileage from this shift before submitting."
+          : validation.error || "Certify the mileage and draw your signature.");
+        return;
+      }
+    }
+
     setSaving(true);
     setMessage("");
 
@@ -526,11 +579,15 @@ async function handleSubmitNote(lateSubmissionReason = "") {
           drawnSignature,
           signatureFont,
           signatureAttested,
+          ...(mileageSettings && !mileageSettings.failed ? {
+            mileage: hasMileage ? { trips: mileageTrips, attested: mileageAttested } : null,
+          } : {}),
         }),
       });
       submission = await submitResponse.json();
       if (!submitResponse.ok) {
         setSaving(false);
+        if (submission.noteId) setCurrentNoteId(submission.noteId);
         if (submission.code === "LATE_SUBMISSION_REASON_REQUIRED") {
           setLateSubmissionOpen(true);
           if (lateSubmissionReason) setMessage(submission.error);
@@ -652,7 +709,7 @@ if (selectedParticipant) {
       <p>Person Receiving Services: {selectedParticipant.name}</p>
       <WorkerCorrections participantId={selectedParticipant.id} />
       <WorkerRecentNotes key={selectedParticipant.id} participantId={selectedParticipant.id} />
-      <fieldset className="dn-note-editor" data-note-editor disabled={saving}>
+      <fieldset className="dn-note-editor" data-note-editor disabled={saving || loadingDraft}>
 
       <div
         className="dn-note-fields"
@@ -947,6 +1004,9 @@ onChange={(e) => {
           />
         </div>
 
+        <MileageTrips participantId={selectedParticipant.id} shiftDate={shiftDate}
+          settings={mileageSettings} eligible={canAddMileage} trips={mileageTrips}
+          goals={visibleGoals.filter(goal => selectedGoals.includes(String(goal.id)))} onChange={changeMileage} />
         <div style={{ marginTop: 20 }}>
           <label
             style={{
@@ -957,10 +1017,10 @@ onChange={(e) => {
             }}
           >
             <span className="dn-note-section-title"><span className="dn-step dn-step-teal" aria-hidden="true">04</span>Signature</span>
-            Signature Type
+            {hasMileage ? "A drawn signature is required when you include mileage." : "Signature Type"}
           </label>
 
-          <label
+          {!hasMileage && <label
             style={{
               display: "block",
               marginBottom: 6,
@@ -977,7 +1037,7 @@ onChange={(e) => {
               style={{ marginRight: 8 }}
             />
             Type Signature
-          </label>
+          </label>}
 
           <label style={{ display: "block" }}>
             <input
@@ -1071,28 +1131,38 @@ onChange={(e) => {
                 borderRadius: "6px",
                 width: "100%",
                 height: 150,
+                background: "white",
               }}
             >
               <SignatureCanvas
+                key={hasMileage ? "mileage-signature" : "service-note-signature"}
                 ref={sigCanvasRef}
                 penColor="black"
+                clearOnResize={!hasMileage}
                 minWidth={1.5}
                 maxWidth={3}
                 canvasProps={{
-                  width: 500,
-                  height: 150,
-                  style: { width: "100%", height: "150px" },
+                  ...(!hasMileage ? { width: 500, height: 150 } : { "aria-label": "Draw your signature" }),
+                  style: { display: "block", width: "100%", height: "150px", touchAction: "none" },
                 }}
                 onEnd={() => {
                   setDirty(true);
-                  const dataURL = sigCanvasRef.current.toDataURL();
+                  if (sigCanvasRef.current.isEmpty()) return;
+                  const dataURL = hasMileage ? mileageSignatureImage(sigCanvasRef.current) : sigCanvasRef.current.toDataURL();
                   setDrawnSignature(dataURL);
                 }}
               />
             </div>
             {drawnSignature && <p className="dn-draft-hint">A drawn signature is attached. Draw again to replace it.</p>}
+            {hasMileage && <button type="button" onClick={() => {
+              sigCanvasRef.current?.clear(); setDrawnSignature(""); setDirty(true);
+            }}>Clear signature</button>}
           </div>
         )}
+        {hasMileage && <label style={{ display: "block", marginTop: 14 }}>
+          <input type="checkbox" checked={mileageAttested} onChange={e => setMileageAttested(e.target.checked)} />{" "}
+          {MILEAGE_ATTESTATION} My drawn signature also signs the mileage log.
+        </label>}
         <label
           style={{
             display: "flex",
@@ -1119,7 +1189,7 @@ onChange={(e) => {
       </div>
 
       </fieldset>
-      <NoteActions busy={saving} canClear={Boolean(dirty || currentNoteId)}
+      <NoteActions busy={saving || loadingDraft} canClear={Boolean(dirty || currentNoteId)}
         onSubmit={() => handleSubmitNote()} onSave={handleSaveDraft} onClear={handleDeleteDraft}
         onBack={() => {
           if (dirty && !window.confirm("Leave this note? Changes since your last save will be lost.")) return;
@@ -1165,6 +1235,7 @@ onChange={(e) => {
 }
 
 async function handleSaveDraft() {
+  if (saving || loadingDraft) return;
   setSaving(true);
   setMessage("");
 
@@ -1247,6 +1318,17 @@ async function handleSaveDraft() {
     setDraftParticipantIds((current) => [...new Set([...current, participantId])]);
   }
 
+  if (mileageSettings && !mileageSettings.failed) {
+    try {
+      await mileageRequest("worker", participantId, {
+        body: { action: "draft", noteId, trips: mileageTrips },
+      });
+    } catch (error) {
+      setSaving(false);
+      setMessage(`The note was saved, but mileage was not. ${error.message}`);
+      return;
+    }
+  }
   setSaving(false);
   setDirty(false);
   setMessage("Draft saved.");

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { supabase } from "../../lib/supabase";
 import { CleNoteCorrections } from "../components/NoteCorrections";
 import { RecentNoteSettings } from "../components/RecentNotes";
+import { MileageCle } from "../components/Mileage";
 import { managementGoalGroups, moveCategory } from "../../lib/goal-category-order.mjs";
 import GoalCategoryOrderButtons from "../components/GoalCategoryOrderButtons";
 
@@ -988,6 +989,7 @@ export default function ClePortalPage() {
             {!selectedPromptLevels.length && <p style={{ color: "var(--dn-error, #9b2c2c)", fontWeight: 700 }}>At least one prompt level is required.</p>}
           </details>
 
+          <MileageCle key={participant.id} participantId={participant.id} style={{ ...cardStyle, order: 6 }} />
           <details style={{ ...cardStyle, order: 7 }}>
             <summary style={{ cursor: "pointer", fontSize: 24, fontWeight: 800 }}>Outcomes</summary>
             <p style={{ color: "var(--dn-muted, #5d6878)" }}>A participant may have more than one outcome.</p>

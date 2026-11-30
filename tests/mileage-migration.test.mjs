@@ -1,0 +1,117 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
+
+// Optional isolated migration test. Never points at a hosted database.
+test("mileage migration finalizes one log atomically and keeps billing records private", {
+  skip: !process.env.DREAMNOTE_TEST_PGLITE,
+}, async () => {
+  const { PGlite } = await import(pathToFileURL(process.env.DREAMNOTE_TEST_PGLITE));
+  const db = new PGlite();
+  const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const [workspace, participant, worker, user, note, wrongParticipant] = [1, 2, 3, 4, 5, 6].map(id);
+  const draftTrips = JSON.stringify([{ origin: "1 Example Rd", destination: "2 Example Rd", miles: 5 }]);
+  try {
+    await db.exec(`
+      create role anon; create role authenticated; create role service_role bypassrls;
+      create table workspaces (id uuid primary key);
+      create table participants (id uuid primary key, workspace_id uuid not null references workspaces, active boolean not null);
+      create table workers (id uuid primary key, auth_user_id uuid not null, active boolean not null);
+      create table worker_participants (participant_id uuid not null references participants, worker_id uuid not null references workers);
+      create table service_notes (
+        id uuid primary key, participant_id uuid references participants, worker_id uuid references workers,
+        signature_attested boolean, signed_at timestamptz, signed_by_user_id uuid, status text,
+        date_completed date, shift_date date, shift_end_date date,
+        late_submission_reason text, service text, worker_signature_mode text, worker_drawn_signature text
+      );
+      grant select, insert, update, delete on all tables in schema public to service_role;
+      insert into workspaces values ('${workspace}');
+      insert into workers values ('${worker}', '${user}', true);
+      insert into participants values ('${participant}', '${workspace}', true), ('${wrongParticipant}', '${workspace}', true);
+      insert into worker_participants values ('${participant}', '${worker}');
+      insert into service_notes (id, participant_id, worker_id, status, shift_date, shift_end_date, service, worker_signature_mode, worker_drawn_signature)
+        values ('${note}', '${participant}', '${worker}', 'draft', '2026-11-29', '2026-11-29', 'Day Respite', 'draw', 'drawn-test');
+    `);
+    await db.exec(await readFile(new URL("../outputs/DreamNote-Transportation-Mileage.sql", import.meta.url), "utf8"));
+    await db.exec(`
+      insert into mileage_participants(participant_id, first_name, last_name, ppl_id, home_address, enabled)
+        values ('${participant}', 'Jordan', 'Sample', 'P001', '10 Example Rd', true);
+      insert into mileage_workers values ('${workspace}', '${worker}', 'Jamie', 'Sample', 'W002');
+    `);
+    await db.exec("set role authenticated");
+    await assert.rejects(db.query("select * from mileage_logs"), /permission denied/);
+    await assert.rejects(db.query("select * from mileage_participants"), /permission denied/);
+    await assert.rejects(db.query("select * from mileage_workers"), /permission denied/);
+    await assert.rejects(db.query("select * from mileage_drafts"), /permission denied/);
+    await assert.rejects(db.query("select * from mileage_saved_routes"), /permission denied/);
+    await assert.rejects(db.query("select * from mileage_pilot_participants"), /permission denied/);
+    await assert.rejects(db.query("select dreamnote_save_mileage_draft($1,$2,$3,$4)", [note, participant, worker, draftTrips]), /permission denied/);
+    await assert.rejects(db.query("select * from dreamnote_mileage_route_suggestions($1,$2,$3,$4,$5)",
+      [participant, worker, user, "1 Example Rd", "2 Example Rd"]), /permission denied/);
+    await db.exec("reset role; set role service_role");
+    await assert.rejects(db.query("update mileage_participants set cle_printed_name = 'Unbound Name'"), /mileage_cle_signing_name_pair/);
+    await db.query("update mileage_participants set cle_printed_name = 'Test Signer', cle_signer_user_id = $1", [user]);
+    const save = p => db.query("select dreamnote_save_mileage_draft($1,$2,$3,$4) as saved", [note, p, worker, draftTrips]);
+    assert.equal((await save(wrongParticipant)).rows[0].saved, false);
+    assert.equal((await save(participant)).rows[0].saved, true);
+    const finalize = signature => db.query("select * from dreamnote_submit_note_with_mileage($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+      [note, participant, worker, user, "2026-11-29", "2026-11-30T02:30:00Z", null, signature, draftTrips]);
+    await assert.rejects(finalize("wrong-signature"), /signed draft/);
+    assert.equal((await db.query("select status from service_notes")).rows[0].status, "draft");
+    assert.equal((await db.query("select * from mileage_logs")).rows.length, 0);
+    assert.equal((await finalize("drawn-test")).rows[0].id, note);
+    assert.equal((await db.query("select status from service_notes")).rows[0].status, "submitted");
+    assert.equal((await db.query("select * from mileage_drafts")).rows.length, 0);
+    assert.equal((await save(participant)).rows[0].saved, false);
+    await assert.rejects(finalize("drawn-test"));
+    const { rows: logs } = await db.query("select * from mileage_logs");
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].participant_identity.ppl_id, "P001");
+    assert.equal(logs[0].cle_signed_at, null);
+    assert.equal(logs[0].delivery_status, "not_sent");
+
+    const routes = (p, from, to = "", login = user) =>
+      db.query("select * from dreamnote_mileage_route_suggestions($1,$2,$3,$4,$5)", [p, worker, login, from, to]);
+    assert.equal((await routes(participant, "1 Example Rd")).rows.length, 0, "An unsigned log never supplies miles");
+    await db.query(`insert into mileage_saved_routes (participant_id,origin,destination,origin_key,destination_key,label,distance)
+      values ($1, '123 Home Rd', 'Stop 12', '123 home rd', 'stop 12', 'Pharmacy', '4.5')`, [participant]);
+    assert.deepEqual((await routes(participant, "123 Home Rd", "Stop 12")).rows[0], {
+      destination: "Stop 12", distance: "4.5", matches_destination: true,
+      saved: true, label: "Pharmacy", from_approved_log: false,
+    });
+    const seedLog = async (n, p, date, origin, destination, distance, approved = true) => {
+      await db.query("insert into service_notes (id, participant_id, worker_id, status) values ($1,$2,$3,'submitted')", [id(n), p, worker]);
+      await db.query(`insert into mileage_logs
+        (note_id, participant_id, worker_id, service_date, trips, worker_identity, participant_identity, worker_signature,
+         worker_signed_at, worker_signed_by, cle_signed_at) values ($1,$2,$3,$4,$5,'{}','{}','drawn-test',now(),$6,$7)`,
+        [id(n), p, worker, date, JSON.stringify([{ origin, destination, miles: Math.floor(Number(distance)), reportedDistance: distance }]),
+          user, approved ? "2026-11-30T18:00:00Z" : null]);
+    };
+    for (let i = 1; i <= 12; i++) {
+      await seedLog(20 + i, participant, `2026-11-${String(i).padStart(2, "0")}`, "123 Home Rd", `Stop ${i}`, "5");
+    }
+    await seedLog(40, participant, "2026-11-20", "123 Home Rd", "STOP 12", "5.9");
+    await seedLog(41, participant, "2026-11-21", "123 Home Rd", "Stop 12", "9", false);
+    await seedLog(42, participant, "2026-11-22", "Stop 12", "123 Home Rd", "6");
+    await seedLog(43, wrongParticipant, "2026-11-23", "123 Home Rd", "Other participant stop", "7");
+    const all = (await routes(participant, "  123   HOME RD  ")).rows;
+    const recent = all.filter(row => !row.saved);
+    assert.equal(recent.length, 10);
+    assert.equal(recent[0].destination, "STOP 12");
+    assert.equal(recent[0].distance, "5.9");
+    assert.equal(all.find(row => row.saved).distance, "5.9");
+    assert.equal(all.find(row => row.saved).from_approved_log, true);
+    assert.equal(recent.some(row => row.destination === "Other participant stop"), false);
+    const older = (await routes(participant, "123 Home Rd", "Stop 1")).rows;
+    assert.equal(older.length, 12);
+    assert.deepEqual(older.find(row => row.matches_destination), {
+      destination: "Stop 1", distance: "5", matches_destination: true, saved: false, label: "", from_approved_log: true,
+    });
+    assert.equal((await routes(participant, "Stop 12", "123 Home Rd")).rows[0].distance, "6");
+    assert.equal((await routes(wrongParticipant, "123 Home Rd")).rows.length, 0);
+    assert.equal((await routes(participant, "123 Home Rd", "", id(999))).rows.length, 0);
+    await db.query("update mileage_participants set enabled = false where participant_id = $1", [participant]);
+    assert.equal((await routes(participant, "123 Home Rd")).rows.length, 0);
+  } finally { await db.close(); }
+});

@@ -5,6 +5,10 @@ const file = new URL("../app/api/worker/submit-note/route.js", import.meta.url);
 const source = (await readFile(file, "utf8"))
   .replace('import { createClient } from "@supabase/supabase-js";', "const createClient = () => globalThis.overnightTestDb;")
   .replace("const submittedAt = new Date();", "const submittedAt = new Date(globalThis.overnightTestTime);")
+  .replace('import { notifyMileageReview } from "../../../../lib/mileage-email.js";', "const notifyMileageReview = async () => {};")
+  .replace('import { normalizeMileageSignature } from "../../../../lib/mileage-signature.mjs";', 'const normalizeMileageSignature = value => value === "mock-drawn-ink" ? value : null;')
+  .replace('"../../../../lib/mileage.mjs"', JSON.stringify(new URL("../lib/mileage.mjs", import.meta.url).href))
+  .replace('"../../../../lib/mileage-pilot.mjs"', JSON.stringify(new URL("../lib/mileage-pilot.mjs", import.meta.url).href))
   .replace('"../../../../lib/shift-dates.mjs"', JSON.stringify(new URL("../lib/shift-dates.mjs", import.meta.url).href));
 const { POST } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 process.env.NEXT_PUBLIC_SUPABASE_URL = "https://test.invalid";
@@ -14,6 +18,10 @@ function mockDb(results) {
   const calls = [];
   globalThis.overnightTestDb = {
     auth: { getUser: async () => ({ data: { user: { id: "worker-login" } } }) },
+    rpc(name, args) {
+      calls.push(["rpc", name, args]);
+      return { single: async () => results.shift() };
+    },
     from(table) {
       const chain = {};
       for (const method of ["select", "eq", "lte", "or", "in", "insert", "update", "delete"]) {
@@ -90,4 +98,28 @@ test("a submission after UTC midnight but before Eastern midnight does not need 
     { data: { id: "note", date_completed: "2026-11-13", signed_at: "2026-11-14T04:59:00Z" } }]);
   assert.equal((await submit({ shiftEndDate: "2026-11-13", timeOut: "23:58" })).status, 201);
   assert.equal(calls.find(([, method]) => method === "update")[2].late_submission_reason, null);
+});
+
+const mileageInput = {
+  shiftDate: "2026-11-14", shiftEndDate: "2026-11-14", timeIn: "09:00", timeOut: "14:00",
+  service: "Day Respite", selectedGoals: ["goal"], signatureMode: "draw", drawnSignature: "mock-drawn-ink",
+  mileage: { attested: true, trips: [{ origin: "1 Example Rd", destination: "2 Example Ave", goalId: "goal", distance: "5.6" }] },
+};
+test("mileage goes through one atomic finalize call using verified goals and rounded down miles", async () => {
+  process.env.DREAMNOTE_MILEAGE_ENABLED = "true";
+  globalThis.overnightTestTime = "2026-11-14T20:00:00Z";
+  const calls = mockDb([...setup(), { data: [] }, { data: [{ id: "goal", goal_label: "Community participation" }] },
+    { data: { enabled: true } }, { data: { worker_id: "worker" } }, { data: { id: "note" } }, {}, {},
+    { data: { id: "note", date_completed: "2026-11-14", signed_at: "2026-11-14T20:00:00Z" } }]);
+  assert.equal((await submit(mileageInput)).status, 201);
+  assert.deepEqual(calls.find(([kind]) => kind === "rpc")[2].p_trips,
+    [{ origin: "1 Example Rd", destination: "2 Example Ave", goalId: "goal", purpose: "Community participation", miles: 5, reportedDistance: "5.6" }]);
+  assert.ok(!calls.some(([kind, method]) => kind === "service_notes" && method === "update"));
+});
+test("mileage rejects a typed signature and overnight trips without saving", async () => {
+  for (const change of [{ signatureMode: "typed" }, { shiftEndDate: "2026-11-15" }, { service: "Companion" }]) {
+    const calls = mockDb([...setup(), { data: [] }, { data: [{ id: "goal", goal_label: "Community participation" }] }]);
+    assert.equal((await submit({ ...mileageInput, ...change })).status, 400);
+    assert.ok(!calls.some(([kind, method]) => kind === "rpc" || method === "insert"));
+  }
 });

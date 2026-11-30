@@ -1,5 +1,9 @@
 import { createClient } from "@supabase/supabase-js";
 import { shiftInterval, shiftsOverlap } from "../../../../lib/shift-dates.mjs";
+import { mileageService, validateTrips } from "../../../../lib/mileage.mjs";
+import { mileagePilotAllows } from "../../../../lib/mileage-pilot.mjs";
+import { normalizeMileageSignature } from "../../../../lib/mileage-signature.mjs";
+import { notifyMileageReview } from "../../../../lib/mileage-email.js";
 
 export const runtime = "nodejs";
 
@@ -71,7 +75,7 @@ export async function POST(request) {
   const promptLevels = normalizeObject(body.promptLevels);
   const signatureMode = body.signatureMode === "draw" ? "draw" : "typed";
   const typedSignature = text(body.typedSignature);
-  const drawnSignature = text(body.drawnSignature);
+  let drawnSignature = text(body.drawnSignature);
   const signatureFont = text(body.signatureFont) || "Pacifico";
 
   if (!participantId) return json({ error: "Choose a participant." }, 400);
@@ -87,19 +91,27 @@ export async function POST(request) {
     .eq("worker_id", worker.id).eq("participant_id", participantId).maybeSingle();
   if (!assignment) return json({ error: "You are not assigned to this participant." }, 403);
 
-  const { data: participant } = await admin.from("participants").select("id, name, active, prompt_levels")
+  const { data: participant } = await admin.from("participants").select("id, name, active, prompt_levels, workspace_id")
     .eq("id", participantId).eq("active", true).maybeSingle();
   if (!participant) return json({ error: "This participant is not active." }, 404);
 
   const { data: participantService } = await admin.from("participant_services").select("id, service_name")
     .eq("participant_id", participantId).eq("service_name", service).eq("active", true).maybeSingle();
   if (!participantService) return json({ error: "Choose one of this participant's active services." }, 400);
+  const mileageAvailable = process.env.DREAMNOTE_MILEAGE_ENABLED === "true"
+    && (currentNoteId || body.mileage != null) && await mileagePilotAllows(admin, participantId);
 
   if (currentNoteId) {
     const { data: draft } = await admin.from("service_notes").select("id")
       .eq("id", currentNoteId).eq("worker_id", worker.id).eq("participant_id", participantId)
       .eq("status", "draft").maybeSingle();
     if (!draft) return json({ error: "Only your own saved draft can be submitted." }, 403);
+    if (mileageAvailable && !Object.hasOwn(body, "mileage")) {
+      const savedMileage = await admin.from("mileage_drafts").select("note_id").eq("note_id", currentNoteId).maybeSingle();
+      if (savedMileage.error || savedMileage.data) {
+        return json({ error: "Reopen this draft before submitting so the saved mileage can be checked." }, 409);
+      }
+    }
   }
 
   const { data: nearbyNotes, error: overlapError } = await admin.from("service_notes")
@@ -149,6 +161,27 @@ export async function POST(request) {
     error: "Enter a reason for submitting after the shift’s end date (up to 500 characters).",
   }, 422);
 
+  let mileageTrips = null;
+  if (body.mileage != null) {
+    if (!mileageAvailable || !mileageService(service) || shiftDate !== shiftEndDate) {
+      return json({ error: "Mileage is only available for eligible services completed on one calendar day." }, 400);
+    }
+    const mileage = validateTrips(body.mileage.trips, selectedGoals);
+    if (mileage.error) return json({ error: mileage.error }, 400);
+    if (body.mileage.attested !== true) return json({ error: "Check the mileage certification before submitting." }, 400);
+    if (signatureMode !== "draw") return json({ error: "Draw your signature when submitting mileage." }, 400);
+    const signatureImage = normalizeMileageSignature(drawnSignature);
+    if (!signatureImage) return json({ error: "The drawn signature image could not be read. Clear only the signature, draw it again, and try submitting." }, 400);
+    drawnSignature = signatureImage;
+    const [participantSetup, workerSetup] = await Promise.all([
+      admin.from("mileage_participants").select("enabled").eq("participant_id", participantId).maybeSingle(),
+      admin.from("mileage_workers").select("worker_id").eq("worker_id", worker.id).eq("workspace_id", participant.workspace_id).maybeSingle(),
+    ]);
+    if (participantSetup.error || workerSetup.error) return json({ error: "Mileage setup could not be checked." }, 503);
+    if (!participantSetup.data?.enabled || !workerSetup.data) return json({ error: "Mileage is not set up for this participant and worker." }, 403);
+    mileageTrips = mileage.trips;
+  }
+
   const draftValues = {
     worker_id: worker.id, participant_id: participantId, shift_date: shiftDate, time_in: timeIn,
     shift_end_date: shiftEndDate,
@@ -178,14 +211,24 @@ export async function POST(request) {
   }
 
   const signedAt = submittedAt.toISOString();
-  const { data: submitted, error: submitError } = await admin.from("service_notes")
+  const { data: submitted, error: submitError } = mileageTrips
+    ? await admin.rpc("dreamnote_submit_note_with_mileage", {
+      p_note_id: noteId, p_participant_id: participantId, p_worker_id: worker.id, p_user_id: user.id,
+      p_completed: dateCompleted, p_signed_at: signedAt, p_late_reason: isLate ? lateReason : null,
+      p_signature: drawnSignature, p_trips: mileageTrips,
+    }).single()
+    : await admin.from("service_notes")
     .update({ status: "submitted", date_completed: dateCompleted, signed_at: signedAt,
       signed_by_user_id: user.id, signature_attested: true, late_submission_reason: isLate ? lateReason : null })
     .eq("id", noteId).eq("status", "draft").select("id, date_completed, signed_at").single();
-  if (submitError || !submitted) return json({ error: "The note remains a draft because final submission could not be completed." }, 500);
+  if (submitError || !submitted) return json({ noteId, error: "The note remains a draft because final submission could not be completed." }, 500);
+
+  if (mileageTrips) await notifyMileageReview(admin, participantId, noteId).catch(() => {
+    console.error("Mileage review notification failed; the log is still in the CLE portal.");
+  });
 
   const submittedAtDisplay = easternDateTime(submittedAt);
   return json({ noteId: submitted.id, dateCompleted: submitted.date_completed,
     signedAt: submitted.signed_at, submittedAtDisplay,
-    message: `Service note submitted on ${submittedAtDisplay}.` }, 201);
+    message: `Service note submitted on ${submittedAtDisplay}.${mileageTrips ? " Mileage is awaiting CLE review." : ""}` }, 201);
 }

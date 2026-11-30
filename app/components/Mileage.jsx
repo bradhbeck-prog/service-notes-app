@@ -1,0 +1,401 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import SignatureCanvas from "react-signature-canvas";
+import { supabase } from "../../lib/supabase";
+import {
+  applyRememberedDistance, homeboundOutboundDistance, isPastMileageWindow, MAX_MILEAGE_TRIPS, MILEAGE_AGE_WARNING, MILEAGE_ATTESTATION,
+  mileageAddressKey, newTrip, wholeMiles,
+} from "../../lib/mileage.mjs";
+
+export async function mileageRequest(role, participantId, { body, query, signal, pdf } = {}) {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) throw new Error("Sign in again to use mileage.");
+  const params = new URLSearchParams({ role, participantId, ...query });
+  const response = await fetch(`/api/mileage?${params}`, {
+    method: body ? "POST" : "GET", cache: "no-store", signal,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
+    ...(body ? { body: JSON.stringify({ ...body, participantId }) } : {}),
+  });
+  if (response.ok && pdf) return response;
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(new Error(result.error || "Mileage is unavailable."), { status: response.status });
+  return result;
+}
+
+export function mileageSignatureImage(pad) {
+  if (!pad || pad.isEmpty()) return "";
+  const source = pad.getCanvas();
+  if (!source.width || !source.height) return "";
+  // The paper-colored background is CSS only; crop to the actual pen marks.
+  // Avoid the signature package's optional CJS trim helper in browser builds.
+  const { data } = source.getContext("2d").getImageData(0, 0, source.width, source.height);
+  let left = source.width, right = -1, top = source.height, bottom = -1;
+  for (let y = 0; y < source.height; y++) {
+    for (let x = 0; x < source.width; x++) {
+      if (!data[(y * source.width + x) * 4 + 3]) continue;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+    }
+  }
+  if (right < 0) return "";
+  const width = right - left + 1, height = bottom - top + 1;
+  const scale = Math.min(1, 764 / width, 276 / height);
+  const inkWidth = Math.max(1, Math.round(width * scale)), inkHeight = Math.max(1, Math.round(height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = inkWidth + 4;
+  canvas.height = inkHeight + 4;
+  canvas.getContext("2d").drawImage(source, left, top, width, height, 2, 2, inkWidth, inkHeight);
+  return canvas.toDataURL();
+}
+
+const box = { marginTop: 16, padding: 14, border: "1px solid var(--dn-border)", borderRadius: 8 };
+const fieldStyle = { display: "block", width: "100%", boxSizing: "border-box", margin: "4px 0 10px", font: "inherit", padding: 8 };
+const actions = { display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0 12px" };
+const total = (trips) => trips.reduce((sum, trip) => sum + (trip.miles ?? wholeMiles(trip.distance) ?? 0), 0);
+const showDate = (value) => value.split("-").slice(1).concat(value.slice(0, 4)).join("/");
+
+function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, onEdit: change, onRemove }) {
+  const [suggestions, setSuggestions] = useState(null);
+  const originKey = mileageAddressKey(trip.origin), destinationKey = mileageAddressKey(trip.destination);
+  const originSuggestions = suggestions?.originKey === originKey ? suggestions : null;
+  const saved = originSuggestions?.saved ?? [];
+  const recent = (originSuggestions?.recent ?? []).filter(route =>
+    !saved.some(item => mileageAddressKey(item.address) === mileageAddressKey(route.address)));
+  const choices = [...saved, ...recent];
+  const selected = choices.find(route => mileageAddressKey(route.address) === destinationKey);
+  const resolved = originSuggestions?.destinationKey === destinationKey ? originSuggestions : null;
+  const directMatch = resolved?.match ?? (selected?.distance ? selected : null);
+  const outbound = resolved && !directMatch
+    ? homeboundOutboundDistance(trip, home, earlierTrips) ?? resolved.returnDistance : null;
+  const match = directMatch ?? (outbound ? { distance: outbound, source: "return" } : null);
+  const lastRecorded = match?.distance;
+  useEffect(() => {
+    if (!originKey) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      mileageRequest("worker", participantId, {
+        body: { action: "suggestions", origin: originKey, destination: destinationKey },
+        signal: controller.signal,
+      }).then(data => {
+        if (!controller.signal.aborted) setSuggestions({ ...data, originKey, destinationKey });
+      }).catch(() => { /* Manual entry remains available. */ });
+    }, 350);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [participantId, originKey, destinationKey]);
+  useEffect(() => {
+    if (lastRecorded && !trip.distance && !trip.distanceEdited) {
+      change({ distance: lastRecorded }, { originKey, destinationKey });
+    }
+  }, [lastRecorded, trip.distance, trip.distanceEdited, originKey, destinationKey, change]);
+
+  function changeAddress(key, address, recentDistance) {
+    // Case and whitespace changes still refer to the same route. Keep edits.
+    if (mileageAddressKey(trip[key]) === mileageAddressKey(address)) return change({ [key]: address });
+    change({ [key]: address, distance: recentDistance || "", distanceEdited: false });
+  }
+  return <fieldset style={box}>
+    <legend>Trip {index + 1}</legend>
+    <label>Pickup address<input style={fieldStyle} maxLength={180} value={trip.origin}
+      onChange={e => changeAddress("origin", e.target.value)} /></label>
+    {choices.length > 0 && <label>Saved or recent destinations<select style={fieldStyle}
+      value={selected?.address || ""}
+      onChange={e => {
+        const route = choices.find(item => item.address === e.target.value);
+        if (route) changeAddress("destination", route.address, route.distance);
+      }}>
+      <option value="" disabled>Choose a destination from this pickup</option>
+      {saved.length > 0 && <optgroup label="Common routes">{saved.map(route =>
+        <option key={route.address} value={route.address}>{route.label ? `${route.label} — ` : ""}{route.address}</option>)}</optgroup>}
+      {recent.length > 0 && <optgroup label="Recent trips">{recent.map(route =>
+        <option key={route.address} value={route.address}>{route.address}</option>)}</optgroup>}
+    </select></label>}
+    <label>Destination address<input style={fieldStyle} maxLength={180} value={trip.destination}
+      onChange={e => changeAddress("destination", e.target.value)} /></label>
+    <div style={actions}>
+      {home && <button type="button" onClick={() => changeAddress("destination", home)}>Use home as destination</button>}
+    </div>
+    <label>Purpose of trip<select style={fieldStyle} value={trip.goalId} onChange={e => change({ goalId: e.target.value })}>
+      <option value="">{goals.length ? "Choose a goal" : "Check a goal above first"}</option>
+      {goals.map(goal => <option key={goal.id} value={goal.id}>{goal.goal_label}</option>)}
+    </select></label>
+    <label>Miles driven<input inputMode="decimal" style={fieldStyle} maxLength={14} value={trip.distance}
+      onChange={e => change({ distance: e.target.value, distanceEdited: true })} /></label>
+    {lastRecorded && <div role="status">{match.source === "return" ? "Suggested from the trip out"
+      : match.source === "admin" ? "Admin default" : "Last recorded"}: {lastRecorded} mi. Confirm or change the miles for this trip.</div>}
+    {wholeMiles(trip.distance) !== null && <div>Whole miles on log: {wholeMiles(trip.distance)}</div>}
+    <div style={actions}>
+      <button type="button" onClick={onRemove}>Remove trip {index + 1}</button>
+    </div>
+  </fieldset>;
+}
+
+function MileageAgeWarning({ date }) {
+  return isPastMileageWindow(date) ? <p role="status" style={{ color: "var(--dn-text)", borderInlineStart: "3px solid var(--dn-yellow)", paddingInlineStart: 10 }}>
+    {MILEAGE_AGE_WARNING}
+  </p> : null;
+}
+
+export function MileageTrips({ participantId, shiftDate, settings, eligible, trips, goals, onChange }) {
+  if (!eligible && !trips.length) return null;
+  const ids = trips.map((trip, index) => trip.key || index);
+  return <section style={box} aria-label="Transportation mileage">
+    <h3 style={{ marginTop: 0 }}>Transportation mileage</h3>
+    {!eligible ? <><p>Mileage cannot be included for this shift. If needed, use a separate paper log.</p>
+      <button type="button" onClick={() => onChange([])}>Remove mileage from this note</button></> : !trips.length ? (
+      <button type="button" onClick={() => onChange([{ ...newTrip(settings.home), key: crypto.randomUUID() }])}>Add mileage</button>
+    ) : <>
+      <p>{showDate(shiftDate)} · Add one line per one-way trip with the participant in the vehicle.</p>
+      <MileageAgeWarning date={shiftDate} />
+      {trips.map((trip, index) => <MileageTrip key={ids[index]} {...{ participantId, trip, index, goals }}
+        home={settings.home} earlierTrips={trips.slice(0, index)}
+        onEdit={(values, matched) => onChange(current => current.map((t, i) => {
+          if ((t.key || i) !== ids[index]) return t;
+          return matched ? applyRememberedDistance(t, { ...matched, ...values }) : { ...t, ...values };
+        }))}
+        onRemove={() => onChange(trips.filter((_, i) => i !== index))} />)}
+      {trips.length < MAX_MILEAGE_TRIPS ? <button type="button" style={{ marginTop: 10 }}
+        onClick={() => onChange([...trips, { ...newTrip(trips.at(-1)?.destination), key: crypto.randomUUID() }])}>Add another trip</button>
+        : <p>This log holds eight trips. Use a separate paper log for any additional trips.</p>}
+      <p><strong>Total: {total(trips)} whole miles</strong></p>
+    </>}
+  </section>;
+}
+
+const blank = { first_name: "", last_name: "", ppl_id: "", home_address: "" };
+const blankRoute = { id: "", label: "", origin: "", destination: "", distance: "" };
+function seedName(name) {
+  const [first_name = "", ...last] = String(name || "").trim().split(/\s+/);
+  return { ...blank, first_name, last_name: last.join(" ") };
+}
+function SetupFields({ value, onChange, home }) {
+  const fields = [["first_name", "First name", 65], ["last_name", "Last name", 65], ["ppl_id", "PPL ID", 30]];
+  if (home) fields.push(["home_address", "Home street address, city, state and ZIP", 180]);
+  return fields.map(([key, label, maxLength]) => <label key={key}>{label}<input required style={fieldStyle} {...{maxLength}}
+    value={value[key]} onChange={e => onChange({ ...value, [key]: e.target.value })} /></label>);
+}
+export function MileageAdmin({ participantId, participantName, workers }) {
+  const [setup, setSetup] = useState(blank), [status, setStatus] = useState("");
+  const [workerId, setWorkerId] = useState(""), [workerSetup, setWorkerSetup] = useState(blank);
+  const [ready, setReady] = useState(false), [workerReady, setWorkerReady] = useState(false);
+  const [active, setActive] = useState(false), [busy, setBusy] = useState(false);
+  const [routeDraft, setRouteDraft] = useState(blankRoute), [savedRoutes, setSavedRoutes] = useState([]);
+  const [cleName, setCleName] = useState(""), [cleAccountId, setCleAccountId] = useState(null);
+  const [cleNameSetupAvailable, setCleNameSetupAvailable] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    mileageRequest("admin", participantId, { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) {
+        setSetup(result.setup || seedName(participantName)); setSavedRoutes(result.savedRoutes || []); setReady(true); setActive(true);
+        setCleName(result.cleSigningName || ""); setCleAccountId(result.cleAccountId || null);
+        setCleNameSetupAvailable(result.cleNameSetupAvailable === true);
+      }
+    }).catch(error => {
+      if (error.status !== 404 && !controller.signal.aborted) { setActive(true); setStatus(error.message); }
+    });
+    return () => controller.abort();
+  }, [participantId, participantName]);
+  useEffect(() => {
+    if (!workerId) return;
+    const controller = new AbortController();
+    setWorkerReady(false);
+    mileageRequest("admin", participantId, { query: { workerId }, signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) {
+        setWorkerSetup(result.worker || seedName(workers.find(w => w.id === workerId)?.name)); setWorkerReady(true);
+      }
+    }).catch(error => { if (!controller.signal.aborted) setStatus(error.message); });
+    return () => controller.abort();
+  }, [participantId, workerId, workers]);
+  async function save(event, isWorker) {
+    event.preventDefault();
+    setBusy(true); setStatus("");
+    const value = isWorker ? workerSetup : setup;
+    try {
+      const result = await mileageRequest("admin", participantId, { body: {
+        action: isWorker ? "worker-setup" : "participant-setup", workerId,
+        firstName: value.first_name, lastName: value.last_name, pplId: value.ppl_id, homeAddress: value.home_address,
+      } });
+      setStatus(result.message);
+    } catch (error) { setStatus(error.message); } finally { setBusy(false); }
+  }
+  async function saveCommonRoute(action, route) {
+    setBusy(true); setStatus("");
+    try {
+      const result = await mileageRequest("admin", participantId, { body: { ...route, routeId: route.id, action } });
+      setStatus(result.message);
+      setRouteDraft(blankRoute);
+      const refreshed = await mileageRequest("admin", participantId);
+      setSavedRoutes(refreshed.savedRoutes);
+    } catch (error) { setStatus(error.message); } finally { setBusy(false); }
+  }
+  async function saveCleName(event) {
+    event.preventDefault();
+    setBusy(true); setStatus("");
+    try {
+      const result = await mileageRequest("admin", participantId, {
+        body: { action: "cle-signing-name", name: cleName, cleAccountId },
+      });
+      setStatus(result.message);
+    } catch (error) { setStatus(error.message); } finally { setBusy(false); }
+  }
+  if (!active) return null;
+  return <details style={box}>
+    <summary><strong>Transportation mileage setup</strong></summary>
+    <p>Enter the information as it appears in PPL. The CLE decides whether workers see mileage on eligible notes.</p>
+    <form onSubmit={e => save(e, false)}>
+      <fieldset disabled={busy || !ready} style={box}><legend>Participant</legend>
+        <SetupFields value={setup} onChange={setSetup} home /><button type="submit">Save participant setup</button>
+      </fieldset>
+    </form>
+    {cleNameSetupAvailable && <form onSubmit={saveCleName}>
+      <fieldset disabled={busy || !ready} style={box}><legend>CLE</legend>
+        {cleAccountId ? <>
+          <label>CLE printed name<input style={fieldStyle} maxLength={130} value={cleName} onChange={e => setCleName(e.target.value)} /></label>
+          <p>Use their name as it appears with PPL. They’ll still draw their signature for each log.</p>
+          <button type="submit">Save CLE signing name</button>
+        </> : <p>Link a CLE account before saving their signing name.</p>}
+      </fieldset>
+    </form>}
+    <form onSubmit={e => save(e, true)}>
+      <fieldset disabled={busy} style={box}><legend>Worker</legend>
+        <label>Assigned worker<select style={fieldStyle} value={workerId} onChange={e => { setWorkerReady(false); setWorkerId(e.target.value); }}>
+          <option value="">Choose an assigned worker</option>
+          {workers.map(worker => <option key={worker.id} value={worker.id}>{worker.name}</option>)}
+        </select></label>
+        {workerId && workerReady && <><SetupFields value={workerSetup} onChange={setWorkerSetup} /><button type="submit">Save worker setup</button></>}
+      </fieldset>
+    </form>
+    <form onSubmit={e => { e.preventDefault(); saveCommonRoute("save-route", routeDraft); }}>
+      <fieldset disabled={busy || !ready} style={box}>
+        <legend>Common routes</legend>
+        <p>Defaults apply to this participant and this direction only. Once the CLE approves a trip for the same route, its last recorded miles are used instead.</p>
+        {savedRoutes.map(route => <div key={route.id} style={box}>
+          <strong>{route.label || route.destination}</strong>
+          <p style={{ overflowWrap: "anywhere" }}>{route.origin} → {route.destination} · {route.distance} mi</p>
+          <div style={actions}>
+            <button type="button" onClick={() => setRouteDraft(route)}>Edit common route</button>
+            <button type="button" onClick={() => {
+              if (window.confirm("Remove this common route? Approved logs will not change.")) saveCommonRoute("remove-route", route);
+            }}>Remove common route</button>
+          </div>
+        </div>)}
+        {[
+          ["label", "Place name (optional)", 80], ["origin", "Common route pickup address", 180],
+          ["destination", "Common route destination address", 180], ["distance", "Default miles", 14],
+        ].map(([key, label, maxLength]) => <label key={key}>{label}
+          <input style={fieldStyle} required={key !== "label"} maxLength={maxLength}
+            inputMode={key === "distance" ? "decimal" : undefined} value={routeDraft[key]}
+            onChange={e => setRouteDraft({ ...routeDraft, [key]: e.target.value })} />
+        </label>)}
+        <div style={actions}>
+          {setup.home_address && <button type="button" onClick={() => setRouteDraft({ ...routeDraft, origin: setup.home_address })}>Use home as pickup</button>}
+          <button type="submit">Save common route</button>
+          {routeDraft.id && <button type="button" onClick={() => setRouteDraft(blankRoute)}>Cancel edit</button>}
+        </div>
+      </fieldset>
+    </form>
+    <p role="status">{status}</p>
+  </details>;
+}
+
+function MileageApproval({ participantId, log, emailEnabled, cleSigningName, busy, run }) {
+  const pad = useRef(null);
+  const [open, setOpen] = useState(false);
+  const [nameOverride, setNameOverride] = useState(null);
+  const [attested, setAttested] = useState(false), [signed, setSigned] = useState(false);
+  const name = nameOverride ?? cleSigningName ?? "";
+  async function download(mileage) {
+    await run(async () => {
+      let response;
+      if (mileage) response = await mileageRequest("cle", participantId, { query: { pdf: log.note_id }, pdf: true });
+      else {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session) throw new Error("Sign in again to view the note.");
+        response = await fetch(`/api/cle/note-pdf/${log.note_id}`, { cache: "no-store", headers: { Authorization: `Bearer ${session.access_token}` } });
+        if (!response.ok) throw new Error("The service-note PDF could not be opened.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || (mileage ? "Mileage-Log.pdf" : "Service-Note.pdf");
+      link.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+      return {};
+    }, false);
+  }
+  return <details style={box} onToggle={e => {
+    setOpen(e.currentTarget.open);
+    if (!e.currentTarget.open) setSigned(false);
+  }}>
+    <summary>{showDate(log.service_date)} · {log.workerName} · {total(log.trips)} mi · {
+      log.delivery_status === "sent" ? "Email accepted for delivery" : log.delivery_status === "sending" ? "Email not confirmed" : log.cle_signed_at ? "Signed" : "Awaiting signature"
+    }</summary>
+    {log.delivery_status !== "sent" && <MileageAgeWarning date={log.service_date} />}
+    <ol style={{ overflowWrap: "anywhere" }}>{log.trips.map((trip, i) =>
+      <li key={i} style={{ marginBottom: 10 }}>{trip.origin} → {trip.destination}<br />{trip.purpose} · {trip.miles} mi</li>)}</ol>
+    <button type="button" disabled={busy} onClick={() => download(false)}>Download service note</button>
+    {log.cle_signed_at ? <div style={actions}>
+      <button type="button" disabled={busy} onClick={() => download(true)}>Download signed mileage log</button>
+      {emailEnabled && log.delivery_status === "sending" && <button type="button" disabled={busy}
+        onClick={() => run(() => mileageRequest("cle", participantId, { body: { action: "retry", noteId: log.note_id } }))}>Retry PPL email</button>}
+      {log.delivery_status === "sending" && <span>Check delivery before sending this log yourself.</span>}
+    </div> : open && <form onSubmit={event => {
+      event.preventDefault();
+      const signature = mileageSignatureImage(pad.current);
+      if (!signature) return;
+      if (emailEnabled && !window.confirm("Sign this mileage log and email it to PPL? Do not also submit it in MyAccount.")) return;
+      run(() => mileageRequest("cle", participantId, { body: { action: "approve", noteId: log.note_id, name, attested, signature } }));
+    }}>
+      <fieldset disabled={busy} style={box}>
+        <legend>CLE signature</legend>
+        {!cleSigningName || nameOverride !== null
+          ? <label>Printed name<input required value={name} maxLength={130} style={fieldStyle} onChange={e => setNameOverride(e.target.value)} /></label>
+          : <p>Signing as: <strong>{name}</strong>{" "}
+            <button type="button" onClick={() => { setNameOverride(name); setAttested(false); }}>Edit printed name</button>
+          </p>}
+        <label><input type="checkbox" checked={attested} onChange={e => setAttested(e.target.checked)} /> {MILEAGE_ATTESTATION}</label>
+        <p>Draw your signature below.</p>
+        <SignatureCanvas ref={pad} penColor="black" clearOnResize={false} onEnd={() => setSigned(!pad.current.isEmpty())}
+          canvasProps={{ "aria-label": "Draw CLE signature", style: { display: "block", width: "100%", maxWidth: 500, height: 125, background: "white", touchAction: "none", border: "1px solid #888" } }} />
+        <div style={actions}><button type="button" onClick={() => { pad.current.clear(); setSigned(false); }}>Clear signature</button>
+          <button type="submit" disabled={!attested || !signed || !name.trim()}>{emailEnabled ? "Sign & email to PPL" : "Approve and sign"}</button></div>
+      </fieldset>
+    </form>}
+  </details>;
+}
+
+export function MileageCle({ participantId, style }) {
+  const [data, setData] = useState(null), [busy, setBusy] = useState(false), [status, setStatus] = useState("");
+  useEffect(() => {
+    const controller = new AbortController();
+    mileageRequest("cle", participantId, { signal: controller.signal }).then(result => {
+      if (!controller.signal.aborted) setData(result);
+    }).catch(error => {
+      if (error.status !== 404 && !controller.signal.aborted) { setData({ logs: [] }); setStatus(error.message); }
+    });
+    return () => controller.abort();
+  }, [participantId]);
+  async function run(action, refresh = true) {
+    if (busy) return;
+    setStatus(""); setBusy(true);
+    try {
+      const result = await action();
+      setStatus(result.message || "");
+      if (refresh) setData(await mileageRequest("cle", participantId));
+    } catch (error) { setStatus(error.message); } finally { setBusy(false); }
+  }
+  if (!data) return null;
+  const pending = data.logs.filter(log => !log.cle_signed_at).length;
+  return <details style={{ ...box, ...style }}>
+    <summary><strong>Transportation mileage{pending ? ` · ${pending} to review` : ""}</strong></summary>
+    {data.ready ? <label><input type="checkbox" checked={data.enabled} disabled={busy}
+      onChange={e => {
+        const enabled = e.target.checked;
+        run(() => mileageRequest("cle", participantId, { body: { action: "toggle", enabled } }));
+      }} /> Allow workers to add mileage to eligible notes</label> : <p>Ask your administrator to finish mileage setup.</p>}
+    <p role="status">{status}</p>
+    {data.logs.map(log => <MileageApproval key={log.note_id} {...{ participantId, log, busy, run }}
+      cleSigningName={data.cleSigningName} emailEnabled={data.emailEnabled} />)}
+  </details>;
+}
