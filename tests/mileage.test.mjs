@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from "pdf-lib";
 import { deflateSync, crc32 } from "node:zlib";
-import { applyRememberedDistance, homeboundOutboundDistance, isPastMileageWindow, mileageService, normalizeDraftTrips, validateTrips, wholeMiles } from "../lib/mileage.mjs";
+import { applyRememberedDistance, reverseTripDistance, isPastMileageWindow, mileageService, normalizeDraftTrips, validateTrips, wholeMiles } from "../lib/mileage.mjs";
 import { normalizeMileageSignature, validMileageSignature } from "../lib/mileage-signature.mjs";
 import { mileagePdf } from "../lib/mileage-pdf.mjs";
 import { prepareWorkerMileagePdf, verifyMileageDelivery } from "../lib/mileage-delivery-proof.mjs";
@@ -77,14 +77,14 @@ test("mileage warning starts on day 121 using Pennsylvania's calendar", () => {
   assert.equal(isPastMileageWindow("2026-08-01", new Date("2026-11-30T05:00:00Z")), true);
   assert.equal(isPastMileageWindow("2026-09-31", new Date("2027-11-30T05:00:00Z")), false);
 });
-test("an exact trip home can borrow the outbound distance, but unrelated trips cannot", () => {
-  const home = trip.origin;
+test("any exact reverse leg can reuse earlier miles without guessing a different address", () => {
   const places = [trip, { ...trip, distance: "5" }];
-  const returning = { origin: trip.destination, destination: home };
-  assert.equal(homeboundOutboundDistance(returning, home, places), "5");
-  assert.equal(homeboundOutboundDistance({ ...returning, destination: "Another stop" }, home, places), null);
-  assert.equal(homeboundOutboundDistance({ ...returning, origin: "Another pharmacy" }, home, places), null);
-  assert.equal(homeboundOutboundDistance(returning, home, [{ ...trip, distance: "" }]), null);
+  const returning = { origin: trip.destination.toUpperCase(), destination: "  123 Example   Road, Springfield, PA 19064 " };
+  assert.equal(reverseTripDistance(returning, places), "5");
+  assert.equal(reverseTripDistance({ ...returning, destination: "Another stop" }, places), null);
+  assert.equal(reverseTripDistance({ ...returning, origin: "Another pharmacy" }, places), null);
+  assert.equal(reverseTripDistance(returning, [{ ...trip, distance: "" }]), null);
+  assert.equal(reverseTripDistance({ origin: trip.origin, destination: trip.origin }, places), null);
 });
 test("the approved October form includes all three pages, all eight trips and both signatures", async () => {
   const log = {

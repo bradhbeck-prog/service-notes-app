@@ -203,26 +203,7 @@ export async function POST(request) {
       p_participant_id: id, p_worker_id: ctx.worker.id, p_user_id: user.id,
       p_origin: pickup, p_destination: dropOff,
     });
-    const { data, error } = await lookUpRoutes(origin, destination);
-    if (error) return unavailable();
-    const rows = data || [];
-    const route = row => ({
-      address: row.destination, distance: wholeMiles(row.distance) === null ? null : row.distance,
-      label: row.label, source: row.from_approved_log ? "approved" : "admin",
-    });
-    const approved = rows.filter(row => !row.saved).slice(0, 10);
-    const saved = rows.filter(row => row.saved);
-    const match = rows.find(row => row.matches_destination && wholeMiles(row.distance) !== null);
-    let returnDistance = null;
-    if (!match && destination && mileageAddressKey(origin) !== mileageAddressKey(destination)) {
-      const { data: setup } = await db.from("mileage_participants").select("home_address")
-        .eq("participant_id", id).eq("enabled", true).maybeSingle();
-      if (mileageAddressKey(setup?.home_address) === mileageAddressKey(destination)) {
-        const { data: outbound } = await lookUpRoutes(destination, origin);
-        returnDistance = outbound?.find(row => row.matches_destination && wholeMiles(row.distance) !== null)?.distance ?? null;
-      }
-    }
-    return json({ recent: approved.map(route), saved: saved.map(route), match: match ? route(match) : null, returnDistance });
+    return mileageRouteSuggestions(lookUpRoutes, origin, destination);
   }
   if (action === "draft") {
     const trips = normalizeDraftTrips(body.trips);
@@ -320,14 +301,27 @@ async function submitCleLog({ db, participant, user }, body) {
 async function cleRouteSuggestions({ db, participant, user }, body) {
   const origin = clean(body.origin), destination = clean(body.destination);
   if (!origin || origin.length > 180 || destination.length > 180) return bad("Enter a pickup address.");
-  const result = await db.rpc("dreamnote_cle_mileage_route_suggestions", {
-    p_participant_id: participant.id, p_user_id: user.id, p_origin: origin, p_destination: destination,
+  const lookUpRoutes = (pickup, dropOff) => db.rpc("dreamnote_cle_mileage_route_suggestions", {
+    p_participant_id: participant.id, p_user_id: user.id, p_origin: pickup, p_destination: dropOff,
   });
+  return mileageRouteSuggestions(lookUpRoutes, origin, destination);
+}
+
+async function mileageRouteSuggestions(lookUpRoutes, origin, destination) {
+  const result = await lookUpRoutes(origin, destination);
   if (result.error) return unavailable();
   const rows = result.data || [];
   const route = row => ({ address: row.destination, distance: wholeMiles(row.distance) === null ? null : row.distance,
-    label: row.label, source: row.from_history ? "approved" : "admin" });
-  const match = rows.find(row => row.matches_destination && wholeMiles(row.distance) !== null);
+    label: row.label, source: (row.from_approved_log ?? row.from_history) ? "approved" : "admin" });
+  const exact = (options) => options?.find(row => row.matches_destination && wholeMiles(row.distance) !== null);
+  const match = exact(rows);
+  let returnDistance = null;
+  if (!match && destination && mileageAddressKey(origin) !== mileageAddressKey(destination)) {
+    // The same participant/user-scoped lookup still controls which distances
+    // can be read. Return only the exact match, not the reverse route’s list.
+    const reverse = await lookUpRoutes(destination, origin);
+    if (!reverse.error) returnDistance = exact(reverse.data)?.distance ?? null;
+  }
   return json({ recent: rows.filter(row => !row.saved).slice(0, 10).map(route), saved: rows.filter(row => row.saved).map(route),
-    match: match ? route(match) : null });
+    match: match ? route(match) : null, returnDistance });
 }

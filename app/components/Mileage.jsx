@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import SignatureCanvas from "react-signature-canvas";
 import { supabase } from "../../lib/supabase";
 import {
-  applyRememberedDistance, homeboundOutboundDistance, isPastMileageWindow, MAX_MILEAGE_TRIPS, MILEAGE_AGE_WARNING, MILEAGE_ATTESTATION,
+  applyRememberedDistance, reverseTripDistance, isPastMileageWindow, MAX_MILEAGE_TRIPS, MILEAGE_AGE_WARNING, MILEAGE_ATTESTATION,
   mileageAddressKey, newTrip, wholeMiles,
 } from "../../lib/mileage.mjs";
 import { easternShiftDefaults } from "../../lib/shift-dates.mjs";
@@ -87,9 +87,8 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
   const selected = choices.find(route => mileageAddressKey(route.address) === destinationKey);
   const resolved = originSuggestions?.destinationKey === destinationKey ? originSuggestions : null;
   const directMatch = resolved?.match ?? (selected?.distance ? selected : null);
-  const outbound = resolved && !directMatch
-    ? homeboundOutboundDistance(trip, home, earlierTrips) ?? resolved.returnDistance : null;
-  const match = directMatch ?? (outbound ? { distance: outbound, source: "return" } : null);
+  const reverse = resolved && !directMatch ? reverseTripDistance(trip, earlierTrips) ?? resolved.returnDistance : null;
+  const match = directMatch ?? (reverse ? { distance: reverse, source: "return" } : null);
   const lastRecorded = match?.distance;
   useEffect(() => {
     if (!originKey) return;
@@ -142,7 +141,7 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
     </select></label>
     <label>Miles driven<input inputMode="decimal" style={fieldStyle} maxLength={14} value={trip.distance}
       onChange={e => change({ distance: e.target.value, distanceEdited: true })} /></label>
-    {lastRecorded && <div role="status">{match.source === "return" ? "Suggested from the trip out"
+    {lastRecorded && <div role="status">{match.source === "return" ? "Suggested from the reverse route"
       : match.source === "admin" ? "Admin default" : "Last recorded"}: {lastRecorded} mi. Confirm or change the miles for this trip.</div>}
     {wholeMiles(trip.distance) !== null && <div>Whole miles on log: {wholeMiles(trip.distance)}</div>}
     <div style={actions}>
@@ -294,7 +293,7 @@ export function MileageAdmin({ participantId, participantName, workers }) {
     <form onSubmit={e => { e.preventDefault(); saveCommonRoute("save-route", routeDraft); }}>
       <fieldset disabled={busy || !ready} style={box}>
         <legend>Common routes</legend>
-        <p>Defaults apply to this participant and this direction only. Once the CLE approves a trip for the same route, its last recorded miles are used instead.</p>
+        <p>Save a route once. If there are no miles recorded in the return direction, DreamNote suggests the reverse route’s miles.</p>
         {savedRoutes.map(route => <div key={route.id} style={box}>
           <strong>{route.label || route.destination}</strong>
           <p style={{ overflowWrap: "anywhere" }}>{route.origin} → {route.destination} · {route.distance} mi</p>
