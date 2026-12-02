@@ -17,6 +17,7 @@ test("mileage migration finalizes one log atomically and keeps billing records p
       create role anon; create role authenticated; create role service_role bypassrls;
       create table workspaces (id uuid primary key);
       create table participants (id uuid primary key, workspace_id uuid not null references workspaces, active boolean not null);
+      create table workspace_memberships (workspace_id uuid not null, user_id uuid not null, role text not null, active boolean not null);
       create table workers (id uuid primary key, auth_user_id uuid not null, active boolean not null);
       create table worker_participants (participant_id uuid not null references participants, worker_id uuid not null references workers);
       create table service_notes (
@@ -113,5 +114,111 @@ test("mileage migration finalizes one log atomically and keeps billing records p
     assert.equal((await routes(participant, "123 Home Rd", "", id(999))).rows.length, 0);
     await db.query("update mileage_participants set enabled = false where participant_id = $1", [participant]);
     assert.equal((await routes(participant, "123 Home Rd")).rows.length, 0);
+
+    await db.exec("reset role");
+    await db.exec("alter table participants add column cle_email text, add column cle_auth_user_id uuid");
+    await db.query("update participants set cle_email = 'sample@example.invalid', cle_auth_user_id = $1 where id = $2", [user, participant]);
+    await db.query("insert into workspace_memberships values ($1,$2,'admin',true)", [workspace, id(50)]);
+    for (const file of ["DreamNote-CLE-Account-Names.sql", "DreamNote-Mileage-CLE-Pilot.sql", "DreamNote-Mileage-Delivery-Failsafe.sql"]) {
+      await db.exec(await readFile(new URL(`../outputs/${file}`, import.meta.url), "utf8"));
+    }
+    await db.exec("set role authenticated");
+    await assert.rejects(db.query("select * from mileage_cle_logs"), /permission denied/);
+    await assert.rejects(db.query("select * from mileage_signed_history"), /permission denied/);
+    await assert.rejects(db.query("select dreamnote_admin_set_mileage($1,$2,$3)", [participant, id(50), true]), /permission denied/);
+    await db.exec("reset role; set role service_role");
+    assert.equal((await db.query("select signed_pdf_seal from mileage_logs where note_id = $1", [note])).rows[0].signed_pdf_seal, null);
+    await assert.rejects(db.query("update mileage_logs set signed_pdf_seal = 'invalid' where note_id = $1", [note]), /check constraint/);
+    await db.query("update mileage_logs set signed_pdf_seal = $1 where note_id = $2", ["a".repeat(64), note]);
+    const enroll = async (actor, enabled) => (await db.query(
+      "select dreamnote_admin_set_mileage($1,$2,$3) as saved", [participant, actor, enabled])).rows[0].saved;
+    assert.equal(await enroll(id(51), true), false);
+    assert.equal((await db.query("select * from mileage_pilot_participants")).rows.length, 0);
+    assert.equal(await enroll(id(50), null), true, "A family can use CLE mileage without enabling workers");
+    assert.equal((await db.query("select enabled from mileage_participants")).rows[0].enabled, false);
+    assert.equal(await enroll(id(50), true), true);
+    assert.equal((await db.query("select enabled from mileage_participants")).rows[0].enabled, true);
+    assert.equal(await enroll(id(50), false), true);
+    assert.equal((await db.query("select * from mileage_pilot_participants")).rows.length, 1);
+    assert.equal((await db.query("select dreamnote_set_cle_mileage_contact($1,$2,$3,$4,$5,$6) as saved",
+      [participant, workspace, "sample@example.invalid", user, "Test Signer", "CLE001"])).rows[0].saved, true);
+    const createClaim = async (login, date = "2025-11-29", pplId = "CLE001") => (await db.query(
+      "select dreamnote_create_cle_mileage($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) as saved", [id(51), participant, login,
+        date, "Test Signer", pplId, JSON.stringify({ first_name: "Jordan", last_name: "Sample", ppl_id: "P001" }),
+        JSON.stringify([{ origin: "1 Example Rd", destination: "2 Example Rd", miles: 5, reportedDistance: "5.6" }]),
+        "drawn", "2025-11-30T18:00:00Z", "private-pdf"])).rows[0].saved;
+    assert.equal(await createClaim(id(51)), false, "Another account cannot sign");
+    assert.equal(await createClaim(user, "2099-11-29"), false, "Future claims are rejected");
+    assert.equal(await createClaim(user, "2025-11-29", "OtherID"), false, "The signed identity is verified at write");
+    assert.equal(await createClaim(user), true);
+    assert.equal(await createClaim(user), false, "Duplicate request leaves the existing claim untouched");
+    assert.equal((await db.query("select count(*)::int as count from service_notes where id = $1", [id(51)])).rows[0].count, 0);
+    assert.deepEqual((await db.query("select source, claimant_name from mileage_signed_history where note_id = $1", [id(51)])).rows,
+      [{ source: "cle", claimant_name: "Test Signer" }]);
+    const cleRoutes = (p, who) => db.query("select * from dreamnote_cle_mileage_route_suggestions($1,$2,$3,$4)",
+      [p, who, "1 Example Rd", "2 Example Rd"]);
+    assert.equal((await cleRoutes(participant, user)).rows[0].distance, "5.6");
+    assert.equal((await cleRoutes(participant, id(51))).rows.length, 0);
+    assert.equal((await cleRoutes(wrongParticipant, user)).rows.length, 0);
+  } finally { await db.close(); }
+});
+
+test("CLE account names migrate, stay private, and follow only the matching CLE", {
+  skip: !process.env.DREAMNOTE_TEST_PGLITE,
+}, async () => {
+  const { PGlite } = await import(pathToFileURL(process.env.DREAMNOTE_TEST_PGLITE));
+  const { currentCleName } = await import("../lib/cle-account-name.mjs");
+  const db = new PGlite();
+  const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const [workspace, otherWorkspace, participant, pending, cle, formerCle, note] = [1, 2, 3, 4, 5, 6, 7].map(id);
+  try {
+    await db.exec(`
+      create role anon; create role authenticated; create role service_role bypassrls;
+      create table participants (id uuid primary key, workspace_id uuid not null, active boolean not null,
+        cle_email text, cle_auth_user_id uuid);
+      create table mileage_participants (participant_id uuid primary key, cle_printed_name text, cle_signer_user_id uuid);
+      create table mileage_logs (note_id uuid primary key, cle_name text);
+      insert into participants values
+        ('${participant}', '${workspace}', true, ' CLE@EXAMPLE.TEST ', '${cle}'),
+        ('${pending}', '${workspace}', true, 'pending@example.test', null);
+      insert into mileage_participants values
+        ('${participant}', 'Existing CLE', '${cle}'),
+        ('${pending}', 'Former CLE', '${formerCle}');
+      insert into mileage_logs values ('${note}', 'Original Signed Name');
+      grant select, update on participants to service_role;
+    `);
+    await db.exec(await readFile(new URL("../outputs/DreamNote-CLE-Account-Names.sql", import.meta.url), "utf8"));
+    await db.exec("set role authenticated");
+    await assert.rejects(db.query("select * from participant_cle_contact_names"), /permission denied/);
+    await assert.rejects(db.query("select dreamnote_set_cle_printed_name($1,$2,$3,$4,$5)",
+      [participant, workspace, "cle@example.test", cle, "Blocked Name"]), /permission denied/);
+    await db.exec("reset role; set role service_role");
+    const save = async (p, w, email, user, name) => (await db.query(
+      "select dreamnote_set_cle_printed_name($1,$2,$3,$4,$5) as saved", [p, w, email, user, name],
+    )).rows[0].saved;
+    const name = async p => {
+      const { rows: [record] } = await db.query("select * from participants where id = $1", [p]);
+      const { rows: [contact] } = await db.query("select * from participant_cle_contact_names where participant_id = $1", [p]);
+      return currentCleName(record, contact);
+    };
+    assert.equal(await name(participant), "Existing CLE");
+    assert.equal(await name(pending), "");
+    assert.equal(await save(participant, otherWorkspace, "cle@example.test", cle, "Wrong Workspace"), false);
+    assert.equal(await save(participant, workspace, "old@example.test", cle, "Wrong Email"), false);
+    assert.equal(await save(participant, workspace, "cle@example.test", formerCle, "Wrong Account"), false);
+    assert.equal(await save(pending, workspace, "pending@example.test", null, " New CLE "), true);
+    assert.equal(await name(pending), "New CLE");
+    await db.query("update participants set cle_auth_user_id = $1 where id = $2", [cle, pending]);
+    assert.equal(await name(pending), "New CLE");
+    await db.query("update participants set cle_auth_user_id = $1 where id = $2", [formerCle, pending]);
+    assert.equal(await name(pending), "");
+    await db.query("update participants set cle_email = 'replacement@example.test' where id = $1", [participant]);
+    assert.equal(await name(participant), "");
+    assert.equal(await save(participant, workspace, "replacement@example.test", cle, "Replacement CLE"), true);
+    assert.equal(await name(participant), "Replacement CLE");
+    assert.equal(await save(participant, workspace, "replacement@example.test", cle, ""), true);
+    assert.equal(await name(participant), "");
+    await db.exec("reset role");
+    assert.equal((await db.query("select cle_name from mileage_logs")).rows[0].cle_name, "Original Signed Name");
   } finally { await db.close(); }
 });

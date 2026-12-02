@@ -53,6 +53,10 @@ test("production mileage is hidden outside the private roster, even with a valid
   try {
     mock("linked-cle", { participants: { id: participantId, cle_auth_user_id: "linked-cle" } });
     assert.equal((await mileageAccess(auth, participantId, "cle")).response.status, 404);
+    mock("outsider", { participants: { id: participantId, workspace_id: "workspace" } });
+    assert.equal((await mileageAccess(auth, participantId, "admin")).response.status, 403);
+    mock("workspace-admin", { participants: { id: participantId, workspace_id: "workspace" }, workspace_memberships: { role: "admin" } });
+    assert.equal((await mileageAccess(auth, participantId, "admin")).participant.id, participantId);
     mock("linked-cle", { mileage_pilot_participants: { participant_id: participantId },
       participants: { id: participantId, cle_auth_user_id: "linked-cle" } });
     assert.equal((await mileageAccess(auth, participantId, "cle")).participant.id, participantId);

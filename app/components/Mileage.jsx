@@ -7,6 +7,7 @@ import {
   applyRememberedDistance, homeboundOutboundDistance, isPastMileageWindow, MAX_MILEAGE_TRIPS, MILEAGE_AGE_WARNING, MILEAGE_ATTESTATION,
   mileageAddressKey, newTrip, wholeMiles,
 } from "../../lib/mileage.mjs";
+import { easternShiftDefaults } from "../../lib/shift-dates.mjs";
 
 export async function mileageRequest(role, participantId, { body, query, signal, pdf } = {}) {
   const { data: { session } } = await supabase.auth.getSession();
@@ -19,7 +20,9 @@ export async function mileageRequest(role, participantId, { body, query, signal,
   });
   if (response.ok && pdf) return response;
   const result = await response.json();
-  if (!response.ok) throw Object.assign(new Error(result.error || "Mileage is unavailable."), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(result.error || "Mileage is unavailable."), {
+    status: response.status, manualForm: result.manualForm === true,
+  });
   return result;
 }
 
@@ -56,8 +59,24 @@ const fieldStyle = { display: "block", width: "100%", boxSizing: "border-box", m
 const actions = { display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0 12px" };
 const total = (trips) => trips.reduce((sum, trip) => sum + (trip.miles ?? wholeMiles(trip.distance) ?? 0), 0);
 const showDate = (value) => value.split("-").slice(1).concat(value.slice(0, 4)).join("/");
+const blankPplForm = "https://pplfirst.com/wp-content/uploads/2026/10/Transportation-Mileage-Log-FILLABLE.pdf";
 
-function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, onEdit: change, onRemove }) {
+async function savePdfDownload(response, fallback) {
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || fallback;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  return {};
+}
+
+async function downloadMileageLog(participantId, id, source) {
+  const response = await mileageRequest("cle", participantId, { query: { pdf: id, source }, pdf: true });
+  return savePdfDownload(response, "Mileage-Log.pdf");
+}
+
+function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, onEdit: change, onRemove, cleOnly }) {
   const [suggestions, setSuggestions] = useState(null);
   const originKey = mileageAddressKey(trip.origin), destinationKey = mileageAddressKey(trip.destination);
   const originSuggestions = suggestions?.originKey === originKey ? suggestions : null;
@@ -76,15 +95,15 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
     if (!originKey) return;
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      mileageRequest("worker", participantId, {
-        body: { action: "suggestions", origin: originKey, destination: destinationKey },
+      mileageRequest(cleOnly ? "cle" : "worker", participantId, {
+        body: { action: cleOnly ? "cle-suggestions" : "suggestions", origin: originKey, destination: destinationKey },
         signal: controller.signal,
       }).then(data => {
         if (!controller.signal.aborted) setSuggestions({ ...data, originKey, destinationKey });
       }).catch(() => { /* Manual entry remains available. */ });
     }, 350);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [participantId, originKey, destinationKey]);
+  }, [participantId, originKey, destinationKey, cleOnly]);
   useEffect(() => {
     if (lastRecorded && !trip.distance && !trip.distanceEdited) {
       change({ distance: lastRecorded }, { originKey, destinationKey });
@@ -118,7 +137,7 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
       {home && <button type="button" onClick={() => changeAddress("destination", home)}>Use home as destination</button>}
     </div>
     <label>Purpose of trip<select style={fieldStyle} value={trip.goalId} onChange={e => change({ goalId: e.target.value })}>
-      <option value="">{goals.length ? "Choose a goal" : "Check a goal above first"}</option>
+      <option value="">{goals.length ? "Choose a goal" : cleOnly ? "No active goals" : "Check a goal above first"}</option>
       {goals.map(goal => <option key={goal.id} value={goal.id}>{goal.goal_label}</option>)}
     </select></label>
     <label>Miles driven<input inputMode="decimal" style={fieldStyle} maxLength={14} value={trip.distance}
@@ -138,18 +157,18 @@ function MileageAgeWarning({ date }) {
   </p> : null;
 }
 
-export function MileageTrips({ participantId, shiftDate, settings, eligible, trips, goals, onChange }) {
+export function MileageTrips({ participantId, shiftDate, settings, eligible, trips, goals, onChange, cleOnly = false }) {
   if (!eligible && !trips.length) return null;
   const ids = trips.map((trip, index) => trip.key || index);
   return <section style={box} aria-label="Transportation mileage">
-    <h3 style={{ marginTop: 0 }}>Transportation mileage</h3>
+    {!cleOnly && <h3 style={{ marginTop: 0 }}>Transportation mileage</h3>}
     {!eligible ? <><p>Mileage cannot be included for this shift. If needed, use a separate paper log.</p>
       <button type="button" onClick={() => onChange([])}>Remove mileage from this note</button></> : !trips.length ? (
       <button type="button" onClick={() => onChange([{ ...newTrip(settings.home), key: crypto.randomUUID() }])}>Add mileage</button>
     ) : <>
-      <p>{showDate(shiftDate)} · Add one line per one-way trip with the participant in the vehicle.</p>
+      <p>{shiftDate && !cleOnly ? `${showDate(shiftDate)} · ` : ""}Add one line per one-way trip with the participant in the vehicle.</p>
       <MileageAgeWarning date={shiftDate} />
-      {trips.map((trip, index) => <MileageTrip key={ids[index]} {...{ participantId, trip, index, goals }}
+      {trips.map((trip, index) => <MileageTrip key={ids[index]} {...{ participantId, trip, index, goals, cleOnly }}
         home={settings.home} earlierTrips={trips.slice(0, index)}
         onEdit={(values, matched) => onChange(current => current.map((t, i) => {
           if ((t.key || i) !== ids[index]) return t;
@@ -182,15 +201,15 @@ export function MileageAdmin({ participantId, participantName, workers }) {
   const [ready, setReady] = useState(false), [workerReady, setWorkerReady] = useState(false);
   const [active, setActive] = useState(false), [busy, setBusy] = useState(false);
   const [routeDraft, setRouteDraft] = useState(blankRoute), [savedRoutes, setSavedRoutes] = useState([]);
-  const [cleName, setCleName] = useState(""), [cleAccountId, setCleAccountId] = useState(null);
-  const [cleNameSetupAvailable, setCleNameSetupAvailable] = useState(false);
+  const [participantSaved, setParticipantSaved] = useState(false), [workerMileageOn, setWorkerMileageOn] = useState(false);
+  const [enrolled, setEnrolled] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     mileageRequest("admin", participantId, { signal: controller.signal }).then(result => {
       if (!controller.signal.aborted) {
         setSetup(result.setup || seedName(participantName)); setSavedRoutes(result.savedRoutes || []); setReady(true); setActive(true);
-        setCleName(result.cleSigningName || ""); setCleAccountId(result.cleAccountId || null);
-        setCleNameSetupAvailable(result.cleNameSetupAvailable === true);
+        setParticipantSaved(Boolean(result.setup)); setWorkerMileageOn(result.setup?.enabled === true);
+        setEnrolled(result.enrolled === true);
       }
     }).catch(error => {
       if (error.status !== 404 && !controller.signal.aborted) { setActive(true); setStatus(error.message); }
@@ -217,6 +236,20 @@ export function MileageAdmin({ participantId, participantName, workers }) {
         action: isWorker ? "worker-setup" : "participant-setup", workerId,
         firstName: value.first_name, lastName: value.last_name, pplId: value.ppl_id, homeAddress: value.home_address,
       } });
+      if (!isWorker) setParticipantSaved(true);
+      setStatus(result.message);
+    } catch (error) { setStatus(error.message); } finally { setBusy(false); }
+  }
+  async function toggleWorkerMileage(enrollOnly = false) {
+    const enabled = !workerMileageOn;
+    if ((enrollOnly || enabled) && !window.confirm(enrollOnly
+      ? `Add ${participantName} to the mileage pilot without turning on worker mileage?`
+      : `Turn on worker mileage for ${participantName}? Please confirm with their CLE before enabling it.`)) return;
+    setBusy(true); setStatus("");
+    try {
+      const result = await mileageRequest("admin", participantId, { body: { action: enrollOnly ? "admin-enroll" : "admin-toggle", enabled } });
+      if (!enrollOnly) setWorkerMileageOn(result.enabled);
+      if (enrollOnly || result.enabled) setEnrolled(true);
       setStatus(result.message);
     } catch (error) { setStatus(error.message); } finally { setBusy(false); }
   }
@@ -230,34 +263,25 @@ export function MileageAdmin({ participantId, participantName, workers }) {
       setSavedRoutes(refreshed.savedRoutes);
     } catch (error) { setStatus(error.message); } finally { setBusy(false); }
   }
-  async function saveCleName(event) {
-    event.preventDefault();
-    setBusy(true); setStatus("");
-    try {
-      const result = await mileageRequest("admin", participantId, {
-        body: { action: "cle-signing-name", name: cleName, cleAccountId },
-      });
-      setStatus(result.message);
-    } catch (error) { setStatus(error.message); } finally { setBusy(false); }
-  }
   if (!active) return null;
   return <details style={box}>
     <summary><strong>Transportation mileage setup</strong></summary>
-    <p>Enter the information as it appears in PPL. The CLE decides whether workers see mileage on eligible notes.</p>
+    <p>Enter the information as it appears in PPL. Check with the CLE before turning on worker mileage.</p>
+    <div style={{ ...actions, alignItems: "center" }}>
+      <strong>Worker mileage: {workerMileageOn ? "On" : "Off"}</strong>
+      <button type="button" disabled={!participantSaved || busy} onClick={() => toggleWorkerMileage()}>
+        {workerMileageOn ? "Turn off worker mileage" : "Turn on worker mileage"}
+      </button>
+      {!enrolled && <button type="button" disabled={!participantSaved || busy} onClick={() => toggleWorkerMileage(true)}>
+        Enroll for CLE mileage only
+      </button>}
+    </div>
+    {!participantSaved && <p>Save the participant’s mileage details first.</p>}
     <form onSubmit={e => save(e, false)}>
       <fieldset disabled={busy || !ready} style={box}><legend>Participant</legend>
         <SetupFields value={setup} onChange={setSetup} home /><button type="submit">Save participant setup</button>
       </fieldset>
     </form>
-    {cleNameSetupAvailable && <form onSubmit={saveCleName}>
-      <fieldset disabled={busy || !ready} style={box}><legend>CLE</legend>
-        {cleAccountId ? <>
-          <label>CLE printed name<input style={fieldStyle} maxLength={130} value={cleName} onChange={e => setCleName(e.target.value)} /></label>
-          <p>Use their name as it appears with PPL. They’ll still draw their signature for each log.</p>
-          <button type="submit">Save CLE signing name</button>
-        </> : <p>Link a CLE account before saving their signing name.</p>}
-      </fieldset>
-    </form>}
     <form onSubmit={e => save(e, true)}>
       <fieldset disabled={busy} style={box}><legend>Worker</legend>
         <label>Assigned worker<select style={fieldStyle} value={workerId} onChange={e => { setWorkerReady(false); setWorkerId(e.target.value); }}>
@@ -308,33 +332,25 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
   const name = nameOverride ?? cleSigningName ?? "";
   async function download(mileage) {
     await run(async () => {
-      let response;
-      if (mileage) response = await mileageRequest("cle", participantId, { query: { pdf: log.note_id }, pdf: true });
-      else {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (!session) throw new Error("Sign in again to view the note.");
-        response = await fetch(`/api/cle/note-pdf/${log.note_id}`, { cache: "no-store", headers: { Authorization: `Bearer ${session.access_token}` } });
-        if (!response.ok) throw new Error("The service-note PDF could not be opened.");
-      }
-      const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || (mileage ? "Mileage-Log.pdf" : "Service-Note.pdf");
-      link.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
-      return {};
+      if (mileage) return downloadMileageLog(participantId, log.note_id, log.source);
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) throw new Error("Sign in again to view the note.");
+      const response = await fetch(`/api/cle/note-pdf/${log.note_id}`, { cache: "no-store", headers: { Authorization: `Bearer ${session.access_token}` } });
+      if (!response.ok) throw new Error("The service-note PDF could not be opened.");
+      return savePdfDownload(response, "Service-Note.pdf");
     }, false);
   }
   return <details style={box} onToggle={e => {
     setOpen(e.currentTarget.open);
     if (!e.currentTarget.open) setSigned(false);
   }}>
-    <summary>{showDate(log.service_date)} · {log.workerName} · {total(log.trips)} mi · {
+    <summary>{showDate(log.service_date)} · {log.workerName}{log.source === "cle" ? " (CLE)" : ""} · {total(log.trips)} mi · {
       log.delivery_status === "sent" ? "Email accepted for delivery" : log.delivery_status === "sending" ? "Email not confirmed" : log.cle_signed_at ? "Signed" : "Awaiting signature"
     }</summary>
     {log.delivery_status !== "sent" && <MileageAgeWarning date={log.service_date} />}
     <ol style={{ overflowWrap: "anywhere" }}>{log.trips.map((trip, i) =>
       <li key={i} style={{ marginBottom: 10 }}>{trip.origin} → {trip.destination}<br />{trip.purpose} · {trip.miles} mi</li>)}</ol>
-    <button type="button" disabled={busy} onClick={() => download(false)}>Download service note</button>
+    {log.source !== "cle" && <button type="button" disabled={busy} onClick={() => download(false)}>Download service note</button>}
     {log.cle_signed_at ? <div style={actions}>
       <button type="button" disabled={busy} onClick={() => download(true)}>Download signed mileage log</button>
       {emailEnabled && log.delivery_status === "sending" && <button type="button" disabled={busy}
@@ -345,7 +361,7 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
       const signature = mileageSignatureImage(pad.current);
       if (!signature) return;
       if (emailEnabled && !window.confirm("Sign this mileage log and email it to PPL? Do not also submit it in MyAccount.")) return;
-      run(() => mileageRequest("cle", participantId, { body: { action: "approve", noteId: log.note_id, name, attested, signature } }));
+      run(() => mileageRequest("cle", participantId, { body: { action: "approve", noteId: log.note_id, name, attested, signature, sendToPpl: emailEnabled === true } }));
     }}>
       <fieldset disabled={busy} style={box}>
         <legend>CLE signature</legend>
@@ -365,24 +381,86 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
   </details>;
 }
 
+function CleOwnMileage({ participantId, settings, name, busy, onSubmit, onCancel }) {
+  const pad = useRef(null);
+  const claimId = useRef(null);
+  const [date, setDate] = useState(() => easternShiftDefaults().date);
+  const [trips, setTrips] = useState(() => [{ ...newTrip(settings.home), key: "first-trip" }]);
+  const [attested, setAttested] = useState(false), [signed, setSigned] = useState(false);
+  return <form onSubmit={async event => {
+    event.preventDefault();
+    const signature = mileageSignatureImage(pad.current);
+    if (!signature) return;
+    claimId.current ??= crypto.randomUUID();
+    await onSubmit({ action: "cle-submit", claimId: claimId.current, serviceDate: date, trips, attested, signature });
+  }}>
+    <fieldset disabled={busy} style={box}>
+      <legend>Log my own mileage</legend>
+      <label>Trip date<input type="date" required style={fieldStyle} value={date} max={easternShiftDefaults().date}
+        onChange={event => { setDate(event.target.value); setAttested(false); }} /></label>
+      <MileageTrips {...{ participantId, settings, trips }} shiftDate={date} eligible goals={settings.goals}
+        onChange={next => { setTrips(next); setAttested(false); }} cleOnly />
+      {trips.length > 0 && <>
+        <p>Signing as: <strong>{name}</strong></p>
+        <label><input type="checkbox" checked={attested} onChange={event => setAttested(event.target.checked)} /> {MILEAGE_ATTESTATION}</label>
+        <p>Draw your signature below.</p>
+        <SignatureCanvas ref={pad} penColor="black" clearOnResize={false} onEnd={() => setSigned(!pad.current.isEmpty())}
+          canvasProps={{ "aria-label": "Draw CLE signature", style: { display: "block", width: "100%", maxWidth: 500, height: 125, background: "white", touchAction: "none", border: "1px solid #888" } }} />
+        <button type="button" onClick={() => { pad.current.clear(); setSigned(false); }}>Clear signature</button>
+      </>}
+      <div style={actions}>
+        <button type="submit" disabled={!date || !attested || !signed || !trips.length}>Sign and save mileage log</button>
+        <button type="button" onClick={onCancel}>Cancel</button>
+      </div>
+      <p>Nothing is sent to PPL when you save. Download the signed PDF from Saved mileage logs.</p>
+    </fieldset>
+  </form>;
+}
+
 export function MileageCle({ participantId, style }) {
   const [data, setData] = useState(null), [busy, setBusy] = useState(false), [status, setStatus] = useState("");
+  const [ownOpen, setOwnOpen] = useState(false), [page, setPage] = useState(0);
+  const [downloadReady, setDownloadReady] = useState(null), [manualForm, setManualForm] = useState(false);
+  const archive = useRef(null);
+  const issue = useRef(null);
+  useEffect(() => { if (manualForm) issue.current?.focus(); }, [manualForm]);
   useEffect(() => {
     const controller = new AbortController();
     mileageRequest("cle", participantId, { signal: controller.signal }).then(result => {
       if (!controller.signal.aborted) setData(result);
     }).catch(error => {
-      if (error.status !== 404 && !controller.signal.aborted) { setData({ logs: [] }); setStatus(error.message); }
+      if (error.status !== 404 && !controller.signal.aborted) { setData({ logs: [], history: [] }); setStatus(error.message); }
     });
     return () => controller.abort();
   }, [participantId]);
   async function run(action, refresh = true) {
     if (busy) return;
-    setStatus(""); setBusy(true);
+    setStatus(""); setBusy(true); setManualForm(false);
     try {
       const result = await action();
       setStatus(result.message || "");
-      if (refresh) setData(await mileageRequest("cle", participantId));
+      if (refresh) setDownloadReady(result.download ?? null);
+      setManualForm(result.manualForm === true);
+      if (refresh) {
+        try { setData(await mileageRequest("cle", participantId)); setPage(0); }
+        catch { setStatus(`${result.message || "Change saved."} Refresh to see the latest logs.`); }
+      }
+      return true;
+    } catch (error) {
+      setStatus(error.message);
+      setManualForm(error.manualForm === true);
+      if (refresh) setDownloadReady(null);
+      return false;
+    } finally { setBusy(false); }
+  }
+  async function loadHistory() {
+    if (busy) return;
+    setBusy(true); setStatus("");
+    try {
+      const next = await mileageRequest("cle", participantId, { query: { historyPage: page + 1 } });
+      setData(current => ({ ...current, more: next.more,
+        history: [...new Map([...current.history, ...next.history].map(log => [`${log.source}:${log.note_id}`, log])).values()] }));
+      setPage(page + 1);
     } catch (error) { setStatus(error.message); } finally { setBusy(false); }
   }
   if (!data) return null;
@@ -394,8 +472,29 @@ export function MileageCle({ participantId, style }) {
         const enabled = e.target.checked;
         run(() => mileageRequest("cle", participantId, { body: { action: "toggle", enabled } }));
       }} /> Allow workers to add mileage to eligible notes</label> : <p>Ask your administrator to finish mileage setup.</p>}
-    <p role="status">{status}</p>
+    <p ref={issue} tabIndex={-1} role={manualForm ? "alert" : "status"}>{status}</p>
+    {manualForm && <p><a href={blankPplForm} target="_blank" rel="noopener noreferrer">Download the official blank PPL mileage form</a></p>}
+    {downloadReady && <button type="button" disabled={busy}
+      onClick={() => run(() => downloadMileageLog(participantId, downloadReady.id, downloadReady.source), false)}>Download PDF</button>}
+    {data.standalone ? data.standalone.goals.length ? ownOpen
+      ? <CleOwnMileage participantId={participantId} settings={data.standalone} name={data.cleSigningName} busy={busy}
+        onCancel={() => setOwnOpen(false)} onSubmit={async body => {
+          if (await run(() => mileageRequest("cle", participantId, { body }))) {
+            setOwnOpen(false); if (archive.current) archive.current.open = true;
+          }
+        }} />
+      : <button type="button" disabled={busy} onClick={() => setOwnOpen(true)}>Log my own mileage</button>
+      : <p>Add an ISP goal to log your own mileage.</p>
+      : data.ready && <p>To log your own mileage, ask your administrator to save your CLE name and PPL ID.</p>}
+    {pending > 0 && <h3>Worker mileage to review</h3>}
     {data.logs.map(log => <MileageApproval key={log.note_id} {...{ participantId, log, busy, run }}
       cleSigningName={data.cleSigningName} emailEnabled={data.emailEnabled} />)}
+    <details ref={archive} style={box}>
+      <summary><strong>Saved mileage logs</strong></summary>
+      {!data.history.length && <p>No signed mileage logs yet.</p>}
+      {data.history.map(log => <MileageApproval key={`${log.source}:${log.note_id}`} {...{ participantId, log, busy, run }}
+        emailEnabled={data.emailEnabled} />)}
+      {data.more && <button type="button" disabled={busy} onClick={loadHistory}>Load older logs</button>}
+    </details>
   </details>;
 }

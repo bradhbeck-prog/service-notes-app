@@ -528,7 +528,15 @@ export default function AdminDashboard() {
     {tab === "participants" && <section className="admin-grid">
       <aside style={{ ...card, padding: 16 }}><h2 style={{ marginTop: 0 }}>Participants</h2><input aria-label="Search participants" value={participantSearch} onChange={(e) => setParticipantSearch(e.target.value)} placeholder="Search participants" style={input} /><div className="dn-participant-list" style={{ marginTop: 12, maxHeight: 570, overflowY: "auto", display: "grid", gap: 7 }}>{filteredParticipants.map((p) => <button key={p.id} aria-pressed={p.id === selectedId} onClick={() => { setSelectedId(p.id); clearGoalDraft(); }} style={{ textAlign: "left", padding: 12, borderRadius: 8, cursor: "pointer", fontWeight: 700, border: `1px solid ${p.id === selectedId ? C.teal : C.border}`, color: C.ink, background: p.id === selectedId ? C.pale : "var(--dn-legacy-panel, white)" }}>{p.name}</button>)}{!filteredParticipants.length && <p style={{ color: C.muted }}>No participants found.</p>}</div></aside>
       <div>{loading ? <p>Loading participant…</p> : participant ? <>
-        <section style={card}><div className="dn-participant-heading"><h2 style={{ fontSize: 30, margin: "0 0 4px" }}>{participant.name}</h2><p style={{ color: C.muted, marginTop: 0 }}>CLE: {participant.cle_email || "Not assigned"}</p></div>
+        <section style={card}><div className="dn-participant-heading"><h2 style={{ fontSize: 30, margin: "0 0 4px" }}>{participant.name}</h2>
+          <CleAccountDetails key={participant.id} participant={participant} saveName={async (cleName, clePplId) => {
+            const result = await callParticipantConfig({ action: "save_cle_contact_name", cleName, clePplId,
+              cleEmail: participant.cle_email, cleAccountId: participant.cle_auth_user_id });
+            setParticipants(current => current.map(row => row.id === participant.id
+              ? { ...row, cle_contact_name: result.cleName, cle_ppl_id: result.clePplId } : row));
+            return result;
+          }} />
+        </div>
           <div className="dn-stats" style={{ margin: "20px 0" }}><Summary value={assignedWorkers.length} label="Assigned workers" /><Summary value={(participant.participant_goals || []).filter((g) => g.active).length} label="Active goals" /><Summary value={(participant.participant_services || []).filter((s) => s.active).length || (participant.service_name ? 1 : 0)} label="Services" /></div>
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}><Link href="#goals" style={button}>Manage Goals</Link><Link href={`/admin/cle-preview/${participant.id}`} style={secondary}>Preview CLE Portal</Link><Link href={`/note-template/${participant.id}?returnTo=${encodeURIComponent("/admin")}`} style={secondary}>View Blank Note</Link>{participant.cle_email && <button type="button" onClick={sendCleAccess} disabled={sendingCleAccess} style={{ ...secondary, opacity: sendingCleAccess ? .6 : 1 }}>{sendingCleAccess ? "Preparing CLE link…" : participant.cle_auth_user_id ? "Send CLE Password Help" : "Send CLE Setup Link"}</button>}</div>
         </section>
@@ -651,6 +659,38 @@ export default function AdminDashboard() {
     </section>}
     <style jsx global>{`.admin-grid{display:grid;grid-template-columns:minmax(230px,320px) minmax(0,1fr);gap:20px}.worker-grid{display:grid;grid-template-columns:minmax(280px,420px) minmax(0,1fr);gap:20px}.goal-fields{display:grid;grid-template-columns:minmax(180px,.7fr) minmax(260px,1.3fr);gap:12px}@media(max-width:760px){.admin-grid,.worker-grid,.goal-fields{grid-template-columns:1fr}main header{align-items:stretch!important;flex-direction:column}main header button{align-self:flex-start}}`}</style>
   </main>;
+}
+
+function CleAccountDetails({ participant, saveName }) {
+  const [editing, setEditing] = useState(false), [busy, setBusy] = useState(false);
+  const [name, setName] = useState(participant.cle_contact_name ?? ""), [message, setMessage] = useState("");
+  const [pplId, setPplId] = useState(participant.cle_ppl_id || "");
+  const currentName = participant.cle_contact_name || "";
+  const canEdit = participant.cle_contact_name !== undefined && Boolean(participant.cle_email || participant.cle_auth_user_id);
+  return <div style={{ marginBottom: 14, overflowWrap: "anywhere" }}>
+    <p style={{ color: C.muted, margin: "0 0 5px" }}>
+      <strong>CLE:</strong> {currentName || (participant.cle_email ? "Name not set" : "Not assigned")}
+      {participant.cle_email && <> · {participant.cle_email}</>}{" "}
+      {!editing && canEdit && <button type="button" style={smallButton} onClick={() => {
+        setName(currentName); setPplId(participant.cle_ppl_id || ""); setMessage(""); setEditing(true);
+      }}>{currentName ? "Edit CLE details" : "Add CLE name"}</button>}
+    </p>
+    {editing && <form onSubmit={async event => {
+      event.preventDefault(); setBusy(true); setMessage("");
+      try { const result = await saveName(name, name.trim() ? pplId : ""); setMessage(result.message); setEditing(false); }
+      catch (error) { setMessage(error.message); } finally { setBusy(false); }
+    }} style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: 8 }}>
+      <label style={{ fontWeight: 700 }}>CLE name<input style={{ ...input, display: "block" }} autoFocus
+        maxLength={130} value={name} placeholder="Full name as it appears with PPL" disabled={busy}
+        onChange={event => setName(event.target.value)} /></label>
+      <label style={{ fontWeight: 700 }}>CLE PPL ID<input style={{ ...input, display: "block" }}
+        maxLength={30} value={pplId} placeholder="Only needed if the CLE claims mileage" disabled={busy}
+        onChange={event => setPplId(event.target.value)} /></label>
+      <button type="submit" style={smallButton} disabled={busy}>Save name</button>
+      <button type="button" style={smallButton} disabled={busy} onClick={() => { setEditing(false); setMessage(""); }}>Cancel</button>
+    </form>}
+    {message && <p role="status" style={{ margin: "5px 0", color: C.muted }}>{message}</p>}
+  </div>;
 }
 
 function Summary({ value, label }) { return <div className="dn-stat"><strong>{value}</strong><span>{label}</span></div>; }

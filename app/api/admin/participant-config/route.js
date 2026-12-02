@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { saveGoalCategoryOrder, updateRenamedCategoryPosition } from "../../../../lib/save-goal-category-order.js";
+import { CLE_PPL_FIELDS, currentCleName, normalizeCleEmail, parseClePrintedName, validClePplId } from "../../../../lib/cle-account-name.mjs";
 
 export const runtime = "nodejs";
 
@@ -56,7 +57,17 @@ export async function GET(request) {
     participant_outcomes (id, outcome_phrase, outcome_statement, outcome_action_plan)
   `).eq("workspace_id", membership.workspace_id).eq("active", true).order("name");
   if (error) return json({ error: error.message }, 400);
-  return json({ participants: participants || [] });
+  const rows = participants || [];
+  if (!rows.length) return json({ participants: rows });
+  const contacts = await admin.from("participant_cle_contact_names").select(CLE_PPL_FIELDS)
+    .in("participant_id", rows.map(participant => participant.id));
+  if (contacts.error) return json({ participants: rows });
+  const byParticipantId = new Map((contacts.data || []).map(contact => [contact.participant_id, contact]));
+  return json({ participants: rows.map(participant => {
+    const contact = byParticipantId.get(participant.id);
+    const name = currentCleName(participant, contact);
+    return { ...participant, cle_contact_name: name, cle_ppl_id: name ? contact.ppl_id || "" : "" };
+  }) });
 }
 
 export async function POST(request) {
@@ -70,9 +81,31 @@ export async function POST(request) {
   const participantId = String(body.participantId || "");
   if (!participantId) return json({ error: "Choose a participant." }, 400);
 
-  const { data: participant } = await admin.from("participants").select("id, name, goal_category_order")
+  const { data: participant } = await admin.from("participants").select("id, name, goal_category_order, cle_email, cle_auth_user_id")
     .eq("id", participantId).eq("workspace_id", membership.workspace_id).eq("active", true).maybeSingle();
   if (!participant) return json({ error: "Participant not found in your workspace." }, 404);
+
+  if (action === "save_cle_contact_name") {
+    const parsed = parseClePrintedName(body.cleName);
+    if (!parsed) return json({ error: "Enter a full CLE name (up to 130 characters), or leave it blank to clear it." }, 400);
+    const pplId = typeof body.clePplId === "string" ? body.clePplId.trim() : "";
+    if (pplId && (!parsed.name || !validClePplId(pplId))) {
+      return json({ error: "To save a CLE PPL ID, enter the CLE name and a valid ID." }, 400);
+    }
+    const email = normalizeCleEmail(participant.cle_email);
+    const userId = participant.cle_auth_user_id || null;
+    if (!email && !userId) return json({ error: "Save a CLE email before adding their name." }, 400);
+    if (email !== normalizeCleEmail(body.cleEmail) || userId !== (body.cleAccountId || null)) {
+      return json({ error: "The CLE account changed. Reload the participant before saving the name." }, 409);
+    }
+    const { data, error } = await admin.rpc("dreamnote_set_cle_mileage_contact", {
+      p_participant_id: participant.id, p_workspace_id: membership.workspace_id,
+      p_cle_email: email || null, p_cle_auth_user_id: userId, p_name: parsed.name, p_ppl_id: pplId || null,
+    });
+    if (error) return json({ error: "The CLE name could not be saved." }, 503);
+    if (!data) return json({ error: "The CLE account changed. Reload the participant before saving the name." }, 409);
+    return json({ cleName: parsed.name, clePplId: pplId, message: parsed.name ? "CLE details saved." : "CLE details cleared." });
+  }
 
   if (action === "save_services") {
     const selectedNames = [...new Set((Array.isArray(body.serviceNames) ? body.serviceNames : []).map(String))]
