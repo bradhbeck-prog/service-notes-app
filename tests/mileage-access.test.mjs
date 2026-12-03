@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 const source = (await readFile(new URL("../lib/mileage-access.js", import.meta.url), "utf8"))
   .replace('import { createClient } from "@supabase/supabase-js";', "const createClient = () => globalThis.mileageTestDb;")
-  .replace('"./mileage-pilot.mjs"', JSON.stringify(new URL("../lib/mileage-pilot.mjs", import.meta.url).href))
-  .replace('"./mileage.mjs"', JSON.stringify(new URL("../lib/mileage.mjs", import.meta.url).href));
+  .replace(/from "\.\/([^"]+\.mjs)"/g,
+    (_, file) => "from " + JSON.stringify(new URL("../lib/" + file, import.meta.url).href));
 const { mileageAccess } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 const participantId = "00000000-0000-4000-8000-000000000001";
 const workerId = "00000000-0000-4000-8000-000000000002";
