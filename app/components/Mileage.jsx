@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import SignatureCanvas from "react-signature-canvas";
 import { supabase } from "../../lib/supabase";
 import {
@@ -76,80 +76,8 @@ async function downloadMileageLog(participantId, id, source) {
   return savePdfDownload(response, "Mileage-Log.pdf");
 }
 
-function DestinationPicker({ participantId, cleOnly, onPick, onCancel }) {
-  const id = useId();
-  const [text, setText] = useState("");
-  const [result, setResult] = useState(null);
-  const [active, setActive] = useState(-1);
-  const term = text.trim();
-  const current = result?.term === term ? result : null;
-  const matches = current?.matches ?? [];
-  const ready = term.length >= 4;
-
-  useEffect(() => {
-    if (!ready) return;
-    const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      try {
-        const data = await mileageRequest(cleOnly ? "cle" : "worker", participantId, {
-          body: { action: "destination-search", text: term }, signal: controller.signal,
-        });
-        if (!controller.signal.aborted) setResult({ term, matches: data.matches || [] });
-      } catch (error) {
-        if (!controller.signal.aborted) setResult({ term, error: error.message });
-      }
-    }, 450);
-    return () => { clearTimeout(timer); controller.abort(); };
-  }, [participantId, cleOnly, ready, term]);
-
-  return <div style={{ ...box, padding: 10 }}>
-    <label htmlFor={id}>Search public places or street addresses</label>
-    <p id={id + "-help"} style={{ margin: "4px 0 8px", fontSize: ".9em" }}>
-      Search text goes to Geoapify. For private addresses, use manual entry or the saved home button.
-    </p>
-    <input autoFocus id={id} type="search" role="combobox" autoComplete="off" maxLength={100}
-      aria-autocomplete="list" aria-describedby={id + "-help"} aria-expanded={matches.length > 0}
-      aria-controls={matches.length ? id + "-list" : undefined}
-      aria-activedescendant={matches[active] ? id + "-option-" + active : undefined}
-      placeholder="Business name or street address" style={fieldStyle} value={text}
-      onChange={event => { setText(event.target.value); setActive(-1); }}
-      onKeyDown={event => {
-        if (event.key === "Escape") { event.preventDefault(); onCancel(); }
-        else if (event.key === "ArrowDown" && matches.length) {
-          event.preventDefault(); setActive(n => Math.min(n + 1, matches.length - 1));
-        } else if (event.key === "ArrowUp" && matches.length) {
-          event.preventDefault(); setActive(n => Math.max(n - 1, 0));
-        } else if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          if (matches[active]) onPick(matches[active].address);
-        }
-      }} />
-    {matches.length > 0 && <ul id={id + "-list"} role="listbox" aria-label="Matching destinations"
-      style={{ listStyle: "none", margin: "6px 0", padding: 0 }}>
-      {matches.map((choice, index) => <li key={choice.address} id={id + "-option-" + index} role="option" aria-selected={index === active}
-        onMouseDown={event => event.preventDefault()} onClick={() => onPick(choice.address)}
-        style={{ padding: "9px 8px", cursor: "pointer", overflowWrap: "anywhere", borderBlockEnd: "1px solid var(--dn-border)",
-          outline: index === active ? "2px solid var(--dn-link, #346eba)" : undefined }}>
-        {choice.name && <><strong>{choice.name}</strong><br /></>}
-        {choice.address}
-      </li>)}
-    </ul>}
-    <p role="status" style={{ fontSize: ".9em", margin: "8px 0" }}>
-      {!ready ? "Enter at least four characters. Add the city or ZIP to narrow the results."
-        : !current ? "Looking for matches…" : current.error || (matches.length ? "" : "No complete addresses found. Try adding the city or ZIP, or enter the address manually.")}
-    </p>
-    <div style={{ ...actions, alignItems: "center" }}>
-      <button type="button" onClick={onCancel}>Close search</button>
-      <small><a href="https://www.geoapify.com/" target="_blank" rel="noopener noreferrer">Geoapify</a>{" · "}
-        <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a></small>
-    </div>
-  </div>;
-}
-
-function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, onEdit: change, onRemove, cleOnly, destinationSearch }) {
+function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, onEdit: change, onRemove, cleOnly }) {
   const [suggestions, setSuggestions] = useState(null);
-  const [findingAddress, setFindingAddress] = useState(false);
-  const destinationInput = useRef(null);
   const originKey = mileageAddressKey(trip.origin), destinationKey = mileageAddressKey(trip.destination);
   const originSuggestions = suggestions?.originKey === originKey ? suggestions : null;
   const saved = originSuggestions?.saved ?? [];
@@ -194,7 +122,7 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
       value={selected?.address || ""}
       onChange={e => {
         const route = choices.find(item => item.address === e.target.value);
-        if (route) { setFindingAddress(false); changeAddress("destination", route.address, route.distance); }
+        if (route) changeAddress("destination", route.address, route.distance);
       }}>
       <option value="" disabled>Choose a destination from this pickup</option>
       {saved.length > 0 && <optgroup label="Common routes">{saved.map(route =>
@@ -202,16 +130,11 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
       {recent.length > 0 && <optgroup label="Recent trips">{recent.map(route =>
         <option key={route.address} value={route.address}>{route.address}</option>)}</optgroup>}
     </select></label>}
-    <label>Destination address<input ref={destinationInput} style={fieldStyle} maxLength={180} value={trip.destination}
+    <label>Destination address<input style={fieldStyle} maxLength={180} value={trip.destination}
       onChange={e => changeAddress("destination", e.target.value)} /></label>
     <div style={actions}>
-      {destinationSearch && !findingAddress && <button type="button" onClick={() => setFindingAddress(true)}>Find address</button>}
-      {home && <button type="button" onClick={() => { setFindingAddress(false); changeAddress("destination", home); }}>Use home as destination</button>}
+      {home && <button type="button" onClick={() => changeAddress("destination", home)}>Use home as destination</button>}
     </div>
-    {destinationSearch && findingAddress && <DestinationPicker {...{ participantId, cleOnly }}
-      onPick={address => { changeAddress("destination", address); setFindingAddress(false); destinationInput.current?.focus(); }}
-      onCancel={() => { setFindingAddress(false); destinationInput.current?.focus(); }} />}
-    {!destinationSearch && <small>Enter a street address or choose a saved destination. New places aren’t looked up by name.</small>}
     <label>Purpose of trip<select style={fieldStyle} value={trip.goalId} onChange={e => change({ goalId: e.target.value })}>
       <option value="">{goals.length ? "Choose a goal" : cleOnly ? "No active goals" : "Check a goal above first"}</option>
       {goals.map(goal => <option key={goal.id} value={goal.id}>{goal.goal_label}</option>)}
@@ -245,7 +168,7 @@ export function MileageTrips({ participantId, shiftDate, settings, eligible, tri
       <p>{shiftDate && !cleOnly ? `${showDate(shiftDate)} · ` : ""}Add one line per one-way trip with the participant in the vehicle.</p>
       <MileageAgeWarning date={shiftDate} />
       {trips.map((trip, index) => <MileageTrip key={ids[index]} {...{ participantId, trip, index, goals, cleOnly }}
-        home={settings.home} destinationSearch={settings.destinationSearch} earlierTrips={trips.slice(0, index)}
+        home={settings.home} earlierTrips={trips.slice(0, index)}
         onEdit={(values, matched) => onChange(current => current.map((t, i) => {
           if ((t.key || i) !== ids[index]) return t;
           return matched ? applyRememberedDistance(t, { ...matched, ...values }) : { ...t, ...values };

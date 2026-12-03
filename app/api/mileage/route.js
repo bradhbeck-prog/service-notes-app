@@ -7,8 +7,6 @@ import { prepareWorkerMileagePdf, validMileageDeliveryEmail } from "../../../lib
 import { deliverMileage, mileageFilename, mileagePplEmailEnabled } from "../../../lib/mileage-email.js";
 import { loadCleAccountName } from "../../../lib/cle-account-name.mjs";
 import { calendarDay, easternShiftDefaults } from "../../../lib/shift-dates.mjs";
-import { allowMileageSearch, fetchMileageDestinations, includesSavedHome, mileageDestinationSearchEnabled,
-  parseDestinationSearch } from "../../../lib/mileage-destination-search.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -82,7 +80,6 @@ export async function GET(request) {
     return json({
       enabled, ready: enabled && Boolean(enrollment.data),
       home: enabled && enrollment.data ? configuration.data.home_address : "",
-      destinationSearch: enabled && Boolean(enrollment.data) && mileageDestinationSearchEnabled(),
       trips,
     });
   }
@@ -124,7 +121,7 @@ export async function GET(request) {
     const goals = await db.from("participant_goals").select("id,goal_label").eq("participant_id", id)
       .eq("active", true).order("goal_label");
     if (goals.error) return unavailable();
-    standalone = { home: config.data.home_address, goals: goals.data || [], destinationSearch: mileageDestinationSearchEnabled() };
+    standalone = { home: config.data.home_address, goals: goals.data || [] };
   }
   return json({
     ready: Boolean(config.data), enabled: config.data?.enabled === true, logs, ...history, standalone,
@@ -144,7 +141,6 @@ export async function POST(request) {
   try { body = await request.json(); } catch { return bad("Invalid mileage request."); }
   if (!body || typeof body !== "object") return bad("Invalid mileage request.");
   const { participantId: id, action } = body;
-  if (action === "destination-search") return searchDestinations(request, id, body.text);
   const role = ["participant-setup", "worker-setup", "save-route", "remove-route", "admin-toggle", "admin-enroll"].includes(action) ? "admin"
     : ["draft", "suggestions"].includes(action) ? "worker" : "cle";
   const ctx = await mileageAccess(request, id, role);
@@ -252,36 +248,6 @@ export async function POST(request) {
   const delivery = sendToPpl ? await deliverMileage(db, saved.data)
     : { message: "Mileage log signed and saved. It has not been emailed to PPL." };
   return json({ ...delivery, ...(delivery.manualForm ? {} : { download: { id: body.noteId, source: "worker" } }) });
-}
-
-async function searchDestinations(request, participantId, value) {
-  const role = new URL(request.url).searchParams.get("role");
-  if (role !== "worker" && role !== "cle") return bad("Sign in as a worker or CLE to search for a destination.", 403);
-  const ctx = await mileageAccess(request, participantId, role);
-  if (ctx.response) return ctx.response;
-  if (!mileageDestinationSearchEnabled()) return bad("Destination search is off. Enter the address manually.", 404);
-  const text = parseDestinationSearch(value);
-  if (!text) return bad("Enter at least four characters of a public business or street address.");
-  const { db, participant, user, worker } = ctx;
-  const [setup, profile] = await Promise.all([
-    db.from("mileage_participants").select("enabled,home_address").eq("participant_id", participant.id).maybeSingle(),
-    role === "worker"
-      ? db.from("mileage_workers").select("worker_id").eq("workspace_id", participant.workspace_id).eq("worker_id", worker.id).maybeSingle()
-      : loadCleAccountName(db, participant, true),
-  ]);
-  if (setup.error || profile.error) return unavailable();
-  if (!setup.data || (role === "worker" ? !setup.data.enabled || !profile.data : !profile.pplId)) {
-    return bad("Destination search is only available when mileage is set up for you.", 403);
-  }
-  const home = setup.data.home_address;
-  if (includesSavedHome(text, home)) return bad("Use the saved home button for this address. It was not sent to address search.");
-  if (!allowMileageSearch(user.id)) return bad("Too many searches. Wait a minute or enter the address manually.", 429);
-  try {
-    return json({ matches: await fetchMileageDestinations(text, { apiKey: process.env.GEOAPIFY_API_KEY.trim(), home }) });
-  } catch {
-    // No logging of search terms, provider URLs, or raw errors that may contain the key.
-    return bad("Destination search is temporarily unavailable. You can still enter the address manually.", 503);
-  }
 }
 
 async function submitCleLog({ db, participant, user }, body) {
