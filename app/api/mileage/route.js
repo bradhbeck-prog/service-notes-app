@@ -7,6 +7,7 @@ import { prepareWorkerMileagePdf, validMileageDeliveryEmail } from "../../../lib
 import { deliverMileage, mileageFilename, mileagePplEmailEnabled } from "../../../lib/mileage-email.js";
 import { loadCleAccountName } from "../../../lib/cle-account-name.mjs";
 import { calendarDay, easternShiftDefaults } from "../../../lib/shift-dates.mjs";
+import { googleMileageAllowed, googleMileageThrottle, googlePublicQuery, searchGoogleMileage, viewGoogleMileageAddress } from "../../../lib/google-mileage-lookup.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -80,6 +81,7 @@ export async function GET(request) {
     return json({
       enabled, ready: enabled && Boolean(enrollment.data),
       home: enabled && enrollment.data ? configuration.data.home_address : "",
+      googleLookup: enabled && Boolean(enrollment.data) && googleMileageAllowed("worker", ctx),
       trips,
     });
   }
@@ -121,7 +123,7 @@ export async function GET(request) {
     const goals = await db.from("participant_goals").select("id,goal_label").eq("participant_id", id)
       .eq("active", true).order("goal_label");
     if (goals.error) return unavailable();
-    standalone = { home: config.data.home_address, goals: goals.data || [] };
+    standalone = { home: config.data.home_address, goals: goals.data || [], googleLookup: googleMileageAllowed("cle", ctx) };
   }
   return json({
     ready: Boolean(config.data), enabled: config.data?.enabled === true, logs, ...history, standalone,
@@ -141,6 +143,7 @@ export async function POST(request) {
   try { body = await request.json(); } catch { return bad("Invalid mileage request."); }
   if (!body || typeof body !== "object") return bad("Invalid mileage request.");
   const { participantId: id, action } = body;
+  if (action === "google-search" || action === "google-address") return googleLookup(request, id, body);
   const role = ["participant-setup", "worker-setup", "save-route", "remove-route", "admin-toggle", "admin-enroll"].includes(action) ? "admin"
     : ["draft", "suggestions"].includes(action) ? "worker" : "cle";
   const ctx = await mileageAccess(request, id, role);
@@ -248,6 +251,37 @@ export async function POST(request) {
   const delivery = sendToPpl ? await deliverMileage(db, saved.data)
     : { message: "Mileage log signed and saved. It has not been emailed to PPL." };
   return json({ ...delivery, ...(delivery.manualForm ? {} : { download: { id: body.noteId, source: "worker" } }) });
+}
+
+async function googleLookup(request, id, body) {
+  const role = new URL(request.url).searchParams.get("role");
+  if (role !== "worker" && role !== "cle") return bad("Invalid access.", 403);
+  const ctx = await mileageAccess(request, id, role);
+  if (ctx.response) return ctx.response;
+  if (!googleMileageAllowed(role, ctx)) return bad("Google lookup isn’t enabled for this account.", 403);
+  const { db, participant, worker } = ctx;
+  const [configuration, signer] = await Promise.all([
+    db.from("mileage_participants").select("enabled,home_address").eq("participant_id", id).maybeSingle(),
+    role === "cle" ? loadCleAccountName(db, participant, true) : db.from("mileage_workers").select("worker_id")
+      .eq("workspace_id", participant.workspace_id).eq("worker_id", worker.id).maybeSingle(),
+  ]);
+  if (configuration.error || signer.error) return unavailable();
+  if (!configuration.data || (role === "worker" ? !configuration.data.enabled || !signer.data : !signer.pplId)) {
+    return bad("Complete mileage setup before using Google lookup.", 403);
+  }
+  if (!googleMileageThrottle(ctx.user.id)) return bad("Too many lookups. Wait a minute or continue with manual entry.", 429);
+  try {
+    if (body.action === "google-search") {
+      const query = googlePublicQuery(body.text, configuration.data.home_address, participant.name);
+      if (!query) return bad("Enter a public destination. Enter private addresses directly on the mileage form.");
+      return json({ suggestions: await searchGoogleMileage(query, ctx) });
+    }
+    const address = await viewGoogleMileageAddress(body.token, ctx);
+    if (address === null) return bad("This result expired. Please search again.");
+    return json({ address: googlePublicQuery(address, configuration.data.home_address, participant.name) ? address : "" });
+  } catch {
+    return bad("Google lookup is temporarily unavailable. You can still enter the address manually.", 503);
+  }
 }
 
 async function submitCleLog({ db, participant, user }, body) {

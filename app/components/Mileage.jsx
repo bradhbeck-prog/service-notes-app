@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import SignatureCanvas from "react-signature-canvas";
 import { supabase } from "../../lib/supabase";
 import {
@@ -76,8 +76,79 @@ async function downloadMileageLog(participantId, id, source) {
   return savePdfDownload(response, "Mileage-Log.pdf");
 }
 
-function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, onEdit: change, onRemove, cleOnly }) {
+function GoogleDestinationLookup({ participantId, role, onClose }) {
+  const id = useId();
+  const [query, setQuery] = useState("");
+  const [result, setResult] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const detailRequest = useRef(null);
+  const term = query.trim();
+  const current = result?.term === term ? result : null;
+  useEffect(() => {
+    if (term.length < 3) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const data = await mileageRequest(role, participantId, {
+          body: { action: "google-search", text: term }, signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setResult({ term, suggestions: data.suggestions || [] });
+      } catch (error) {
+        if (!controller.signal.aborted) setResult({ term, error: error.message });
+      }
+    }, 450);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [participantId, role, term]);
+  useEffect(() => () => detailRequest.current?.abort(), []);
+
+  async function viewAddress(suggestion) {
+    detailRequest.current?.abort();
+    const controller = new AbortController();
+    detailRequest.current = controller;
+    setDetail({ label: suggestion.title, loading: true });
+    try {
+      const result = await mileageRequest(role, participantId, {
+        body: { action: "google-address", token: suggestion.token }, signal: controller.signal,
+      });
+      if (!controller.signal.aborted) setDetail({ label: suggestion.title, address: result.address });
+    } catch (error) {
+      if (!controller.signal.aborted) setDetail({ label: suggestion.title, error: error.message });
+    }
+  }
+
+  return <section style={{ ...box, marginTop: 0, marginBottom: 12 }} aria-label="Google destination lookup">
+    <label htmlFor={id}>Search Google for a public destination</label>
+    <small id={id + "-help"}>Search text goes to Google. Enter private addresses directly in the mileage form.</small>
+    <input autoFocus id={id} type="search" autoComplete="off" maxLength={100} aria-describedby={id + "-help"}
+      placeholder="Business name or part of an address" value={query} style={fieldStyle}
+      onChange={event => { detailRequest.current?.abort(); setDetail(null); setQuery(event.target.value); }}
+      onKeyDown={event => {
+        if (event.key === "Escape") { event.preventDefault(); onClose(); }
+        if (event.key === "Enter" && !event.nativeEvent.isComposing) event.preventDefault();
+      }} />
+    <p role="status" style={{ margin: "4px 0 8px" }}>
+      {term.length < 3 ? "Try a business name and town." : !current ? "Looking for matches…" : current.error
+        || (!current.suggestions.length ? "No matches. Try adding the town or ZIP." : "")}
+    </p>
+    {current?.suggestions?.length > 0 && <ul aria-label="Google suggestions" style={{ listStyle: "none", padding: 0, margin: "8px 0" }}>
+      {current.suggestions.map(choice => <li key={choice.token} style={{ marginBottom: 6 }}>
+        <button type="button" onClick={() => viewAddress(choice)} style={{ width: "100%", textAlign: "left", overflowWrap: "anywhere" }}>
+          <strong>{choice.title}</strong>{choice.subtitle && <><br />{choice.subtitle}</>}
+        </button>
+      </li>)}
+    </ul>}
+    {detail && <p role="status"><strong>{detail.label}</strong><br />{detail.loading ? "Looking up the street address…"
+      : detail.error || detail.address || "Google didn’t return a complete street address for this place."}</p>}
+    {(current?.suggestions?.length > 0 || detail) && <small>Google Maps</small>}
+    <p style={{ margin: "8px 0" }}><small>Google results aren’t saved. Enter the street address you’ve independently verified in Destination address.</small></p>
+    <button type="button" onClick={onClose}>Close lookup</button>
+  </section>;
+}
+
+function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, onEdit: change, onRemove, cleOnly, googleLookup }) {
   const [suggestions, setSuggestions] = useState(null);
+  const [lookupOpen, setLookupOpen] = useState(false);
+  const destination = useRef(null);
   const originKey = mileageAddressKey(trip.origin), destinationKey = mileageAddressKey(trip.destination);
   const originSuggestions = suggestions?.originKey === originKey ? suggestions : null;
   const saved = originSuggestions?.saved ?? [];
@@ -130,11 +201,14 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
       {recent.length > 0 && <optgroup label="Recent trips">{recent.map(route =>
         <option key={route.address} value={route.address}>{route.address}</option>)}</optgroup>}
     </select></label>}
-    <label>Destination address<input style={fieldStyle} maxLength={180} value={trip.destination}
+    <label>Destination address<input ref={destination} style={fieldStyle} maxLength={180} value={trip.destination}
       onChange={e => changeAddress("destination", e.target.value)} /></label>
     <div style={actions}>
       {home && <button type="button" onClick={() => changeAddress("destination", home)}>Use home as destination</button>}
+      {googleLookup && !lookupOpen && <button type="button" onClick={() => setLookupOpen(true)}>Look up with Google</button>}
     </div>
+    {googleLookup && lookupOpen && <GoogleDestinationLookup participantId={participantId} role={cleOnly ? "cle" : "worker"}
+      onClose={() => { setLookupOpen(false); destination.current?.focus(); }} />}
     <label>Purpose of trip<select style={fieldStyle} value={trip.goalId} onChange={e => change({ goalId: e.target.value })}>
       <option value="">{goals.length ? "Choose a goal" : cleOnly ? "No active goals" : "Check a goal above first"}</option>
       {goals.map(goal => <option key={goal.id} value={goal.id}>{goal.goal_label}</option>)}
@@ -168,7 +242,7 @@ export function MileageTrips({ participantId, shiftDate, settings, eligible, tri
       <p>{shiftDate && !cleOnly ? `${showDate(shiftDate)} · ` : ""}Add one line per one-way trip with the participant in the vehicle.</p>
       <MileageAgeWarning date={shiftDate} />
       {trips.map((trip, index) => <MileageTrip key={ids[index]} {...{ participantId, trip, index, goals, cleOnly }}
-        home={settings.home} earlierTrips={trips.slice(0, index)}
+        home={settings.home} googleLookup={settings.googleLookup} earlierTrips={trips.slice(0, index)}
         onEdit={(values, matched) => onChange(current => current.map((t, i) => {
           if ((t.key || i) !== ids[index]) return t;
           return matched ? applyRememberedDistance(t, { ...matched, ...values }) : { ...t, ...values };
