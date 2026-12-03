@@ -5,7 +5,7 @@ import SignatureCanvas from "react-signature-canvas";
 import { supabase } from "../../lib/supabase";
 import {
   applyRememberedDistance, reverseTripDistance, isPastMileageWindow, MAX_MILEAGE_TRIPS, MILEAGE_AGE_WARNING, MILEAGE_ATTESTATION,
-  mileageAddressKey, newTrip, wholeMiles,
+  knownMileageTripFields, mileageAddressKey, newTrip, wholeMiles,
 } from "../../lib/mileage.mjs";
 import { easternShiftDefaults } from "../../lib/shift-dates.mjs";
 
@@ -155,10 +155,48 @@ export function MileageLookupPractice({ participantId }) {
   </section>;
 }
 
+function KnownMileageRoutes({ id, participantId, role, onUse, onClose }) {
+  const [result, setResult] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    mileageRequest(role, participantId, { query: { knownRoutes: "1" }, signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setResult({ routes: data.routes }); })
+      .catch(error => { if (!controller.signal.aborted) setResult({ error: error.message }); });
+    return () => controller.abort();
+  }, [participantId, role]);
+
+  return <section id={id} style={{ ...box, marginTop: 0, marginBottom: 12 }} aria-label="Known routes">
+    {!result ? <p role="status">Loading known routes…</p> : result.error ? <p role="status">{result.error}</p>
+      : !result.routes.length ? <p>No known routes saved yet.</p>
+        : <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+          {result.routes.map(route => {
+            const description = id + "-" + route.id;
+            return <li key={route.id} style={{ marginBottom: 12, overflowWrap: "anywhere" }}>
+              <div id={description}>
+                {route.label && <strong>{route.label}</strong>}
+                <div>From: {route.origin}</div>
+                <div>To: {route.destination}</div>
+                <small>Saved distance: {route.distance} mi</small>
+              </div>
+              <div style={actions}>
+                <button type="button" aria-describedby={description} onClick={() => onUse(route, false, result.routes)}>Use this route</button>
+                <button type="button" aria-describedby={description} onClick={() => onUse(route, true, result.routes)}>Use reverse trip</button>
+              </div>
+            </li>;
+          })}
+        </ul>}
+    <button type="button" onClick={onClose}>Close known routes</button>
+  </section>;
+}
+
 function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, onEdit: change, onRemove, cleOnly, googleLookup }) {
   const [suggestions, setSuggestions] = useState(null);
   const [lookupOpen, setLookupOpen] = useState(false);
+  const [routesOpen, setRoutesOpen] = useState(false);
+  const routesId = useId();
+  const routesButton = useRef(null);
   const destination = useRef(null);
+  const miles = useRef(null);
   const originKey = mileageAddressKey(trip.origin), destinationKey = mileageAddressKey(trip.destination);
   const originSuggestions = suggestions?.originKey === originKey ? suggestions : null;
   const saved = originSuggestions?.saved ?? [];
@@ -214,16 +252,27 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
     <label>Destination address<input ref={destination} style={fieldStyle} maxLength={180} value={trip.destination}
       onChange={e => changeAddress("destination", e.target.value)} /></label>
     <div style={actions}>
+      <button ref={routesButton} type="button" aria-expanded={routesOpen} aria-controls={routesOpen ? routesId : undefined}
+        onClick={() => { setRoutesOpen(value => !value); setLookupOpen(false); }}>Known routes</button>
       {home && <button type="button" onClick={() => changeAddress("destination", home)}>Use home as destination</button>}
-      {googleLookup && !lookupOpen && <button type="button" onClick={() => setLookupOpen(true)}>Look up with Google</button>}
+      {googleLookup && !lookupOpen && <button type="button" onClick={() => { setLookupOpen(true); setRoutesOpen(false); }}>Look up with Google</button>}
     </div>
+    {routesOpen && <KnownMileageRoutes id={routesId} participantId={participantId} role={cleOnly ? "cle" : "worker"}
+      onClose={() => { setRoutesOpen(false); routesButton.current?.focus(); }}
+      onUse={(route, reverse, knownRoutes) => {
+        const values = knownMileageTripFields(trip, route, reverse, knownRoutes);
+        if (!values) return;
+        change(values);
+        setRoutesOpen(false);
+        miles.current?.focus();
+      }} />}
     {googleLookup && lookupOpen && <GoogleDestinationLookup participantId={participantId} role={cleOnly ? "cle" : "worker"}
       onClose={() => { setLookupOpen(false); destination.current?.focus(); }} />}
     <label>Purpose of trip<select style={fieldStyle} value={trip.goalId} onChange={e => change({ goalId: e.target.value })}>
       <option value="">{goals.length ? "Choose a goal" : cleOnly ? "No active goals" : "Check a goal above first"}</option>
       {goals.map(goal => <option key={goal.id} value={goal.id}>{goal.goal_label}</option>)}
     </select></label>
-    <label>Miles driven<input inputMode="decimal" style={fieldStyle} maxLength={14} value={trip.distance}
+    <label>Miles driven<input ref={miles} inputMode="decimal" style={fieldStyle} maxLength={14} value={trip.distance}
       onChange={e => change({ distance: e.target.value, distanceEdited: true })} /></label>
     {lastRecorded && <div role="status">{match.source === "return" ? "Suggested from the reverse route"
       : match.source === "admin" ? "Admin default" : "Last recorded"}: {lastRecorded} mi. Confirm or change the miles for this trip.</div>}

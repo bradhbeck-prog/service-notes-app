@@ -44,6 +44,12 @@ async function draftExists(ctx, id) {
 export async function GET(request) {
   const query = new URL(request.url).searchParams;
   const role = query.get("role"), id = query.get("participantId");
+  if (query.has("knownRoutes")) {
+    if (role !== "worker" && role !== "cle") return bad("Invalid access.", 403);
+    const ctx = await mileageAccess(request, id, role);
+    if (ctx.response) return ctx.response;
+    return listKnownMileageRoutes(ctx, role);
+  }
   const ctx = await mileageAccess(request, id, role, { allowGooglePractice: true });
   if (ctx.response) return ctx.response;
   if (ctx.googlePracticeOnly) return json({ enabled: false, ready: false, home: "", trips: [], googleLookupPractice: true });
@@ -130,6 +136,23 @@ export async function GET(request) {
     ready: Boolean(config.data), enabled: config.data?.enabled === true, logs, ...history, standalone,
     cleSigningName: signer.name, emailEnabled: mileagePplEmailEnabled(),
   });
+}
+
+async function listKnownMileageRoutes({ db, participant, worker }, role) {
+  const id = participant.id;
+  const [configuration, profile] = await Promise.all([
+    db.from("mileage_participants").select("enabled").eq("participant_id", id).maybeSingle(),
+    role === "worker" ? db.from("mileage_workers").select("worker_id")
+      .eq("workspace_id", participant.workspace_id).eq("worker_id", worker.id).maybeSingle()
+      : loadCleAccountName(db, participant, true),
+  ]);
+  if (configuration.error || profile.error) return unavailable();
+  if (!configuration.data || (role === "worker" ? !configuration.data.enabled || !profile.data : !profile.pplId)) {
+    return bad("Finish mileage setup before using known routes.", 403);
+  }
+  const { data, error } = await db.from("mileage_saved_routes").select("id,label,origin,destination,distance")
+    .eq("participant_id", id).order("label").order("destination");
+  return error ? unavailable() : json({ routes: data || [] });
 }
 
 function validIdentity(body) {
