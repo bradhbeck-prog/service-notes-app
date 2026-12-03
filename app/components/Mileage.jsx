@@ -145,6 +145,16 @@ function GoogleDestinationLookup({ participantId, role, onClose }) {
   </section>;
 }
 
+export function MileageLookupPractice({ participantId }) {
+  const [open, setOpen] = useState(false);
+  return <section style={box} aria-label="Mileage lookup practice">
+    <h3 style={{ marginTop: 0 }}>Mileage lookup practice</h3>
+    <p>Try a public destination, such as Wawa. This lookup doesn’t create or submit a mileage log.</p>
+    {open ? <GoogleDestinationLookup participantId={participantId} role="worker" onClose={() => setOpen(false)} />
+      : <button type="button" onClick={() => setOpen(true)}>Look up with Google</button>}
+  </section>;
+}
+
 function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, onEdit: change, onRemove, cleOnly, googleLookup }) {
   const [suggestions, setSuggestions] = useState(null);
   const [lookupOpen, setLookupOpen] = useState(false);

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { googleMileageAllowed, googlePublicQuery, searchGoogleMileage, viewGoogleMileageAddress } from "../lib/google-mileage-lookup.mjs";
+import { googleMileageAllowed, googleMileagePracticeWorker, googlePublicQuery, searchGoogleMileage, viewGoogleMileageAddress } from "../lib/google-mileage-lookup.mjs";
 
 const id = n => "12345678-1234-1234-1234-" + String(n).padStart(12, "0");
 const pilot = {};
@@ -25,6 +25,55 @@ test("only two exact workers per participant and the designated participant's cu
   assert.equal(googleMileageAllowed("cle", linkedCle, env), true);
   assert.equal(googleMileageAllowed("cle", { ...linkedCle, participant: { ...ctx.participant, id: id(1) } }, env), false);
   assert.equal(googleMileageAllowed("worker", ctx, { ...env, DREAMNOTE_GOOGLE_MILEAGE_PILOT: "invalid" }), false);
+});
+
+test("the practice login is limited to the same participants and never reuses a live worker", () => {
+  const practiceEnv = { ...env, DREAMNOTE_GOOGLE_MILEAGE_PRACTICE_WORKER: id(55) };
+  assert.equal(googleMileagePracticeWorker(id(1), practiceEnv), id(55));
+  assert.equal(googleMileagePracticeWorker(id(2), practiceEnv), id(55));
+  assert.equal(googleMileagePracticeWorker(id(99), practiceEnv), null);
+  assert.equal(googleMileagePracticeWorker(id(2), { ...practiceEnv, DREAMNOTE_GOOGLE_MILEAGE_PRACTICE_WORKER: id(21) }), null);
+  assert.equal(googleMileageAllowed("worker", { ...ctx, worker: { id: id(55) } }, practiceEnv), false);
+});
+
+test("practice can bypass missing mileage enrollment only for the exact assigned active worker in the lookup mode", async () => {
+  const source = (await readFile(new URL("../lib/mileage-access.js", import.meta.url), "utf8"))
+    .replace(/^import .*@supabase\/supabase-js";$/m, "const createClient = () => globalThis.testGooglePracticeDb;")
+    .replace(/^import .*mileage-pilot\.mjs";$/m, "const mileagePilotAllows = async () => false;")
+    .replace(/from "\.\/([^"]+\.mjs)"/g, (_, file) => "from " + JSON.stringify(new URL("../lib/" + file, import.meta.url).href));
+  const { mileageAccess } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+  const practice = { ...env, DREAMNOTE_GOOGLE_MILEAGE_PRACTICE_WORKER: id(55), DREAMNOTE_MILEAGE_ENABLED: "true",
+    NEXT_PUBLIC_SUPABASE_URL: "https://example.invalid", SUPABASE_SERVICE_ROLE_KEY: "fixture" };
+  const old = Object.fromEntries(Object.keys(practice).map(k => [k, process.env[k]]));
+  const request = new Request("https://example.invalid", { headers: { Authorization: "Bearer fixture" } });
+  let actor = id(55), assigned = true, active = true;
+  try {
+    Object.assign(process.env, practice);
+    globalThis.testGooglePracticeDb = { auth: { getUser: async () => ({ data: { user: { id: id(56) } } }) }, from(table) {
+      const chain = { select: () => chain, eq: () => chain, maybeSingle: async () => ({
+        data: table === "participants" ? ctx.participant : table === "workers" ? active && { id: actor }
+          : table === "worker_participants" ? assigned && { worker_id: actor } : null,
+      }) };
+      return chain;
+    } };
+    const access = (role = "worker", participant = id(2), allowGooglePractice = true) => mileageAccess(request, participant, role, { allowGooglePractice });
+    assert.equal((await access()).googlePracticeOnly, true);
+    assert.equal((await access("worker", id(2), false)).response.status, 404);
+    assert.equal((await access("cle")).response.status, 404);
+    assert.equal((await access("worker", id(99))).response.status, 404);
+    actor = id(57);
+    assert.equal((await access()).response.status, 404);
+    actor = id(55); assigned = false;
+    assert.equal((await access()).response.status, 404);
+    assigned = true; active = false;
+    assert.equal((await access()).response.status, 404);
+  } finally {
+    delete globalThis.testGooglePracticeDb;
+    for (const [k, v] of Object.entries(old)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });
 
 test("recognizable participant names, saved home, and raw IDs do not become Google queries", () => {
@@ -77,7 +126,7 @@ test("the mileage endpoint rejects unauthorized roles and private inputs before 
     .replace(/^import .*mileage-email\.js";$/m, "")
     .replace(/from "\.\.\/\.\.\/\.\.\/lib\/([^"]+\.mjs)"/g,
       (_, file) => "from " + JSON.stringify(new URL("../lib/" + file, import.meta.url).href));
-  const { POST } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+  const { GET, POST } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
   const old = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
   const realFetch = globalThis.fetch;
   let calls = 0;
@@ -104,6 +153,15 @@ test("the mileage endpoint rejects unauthorized roles and private inputs before 
     assert.equal(calls, 0);
     assert.equal((await input("worker", "Example Market")).status, 200);
     assert.equal(calls, 1);
+    globalThis.testGoogleMileageCtx = { ...globalThis.testGoogleMileageCtx, googlePracticeOnly: true, db: { from(table) {
+      assert.equal(table, "mileage_participants");
+      const chain = { select: () => chain, eq: () => chain, maybeSingle: async () => ({ data: null }) };
+      return chain;
+    } } };
+    const status = await GET(new Request("https://test.invalid/api/mileage?role=worker&participantId=" + ctx.participant.id));
+    assert.deepEqual(await status.json(), { enabled: false, ready: false, home: "", trips: [], googleLookupPractice: true });
+    assert.equal((await input("worker", "Example Market")).status, 200);
+    assert.equal(calls, 2);
   } finally {
     delete globalThis.testGoogleMileageCtx;
     globalThis.fetch = realFetch;

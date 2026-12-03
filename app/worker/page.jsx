@@ -11,7 +11,7 @@ import NoteActions from "../components/NoteActions";
 import { LateSubmissionDialog, NoteHelp } from "../components/WorkerNoteDialogs";
 import { easternShiftDefaults, shiftInterval, suggestedEndDate } from "../../lib/shift-dates.mjs";
 import { noteGoalGroups } from "../../lib/goal-category-order.mjs";
-import { MileageTrips, mileageRequest, mileageSignatureImage } from "../components/Mileage";
+import { MileageLookupPractice, MileageTrips, mileageRequest, mileageSignatureImage } from "../components/Mileage";
 import { mileageService, MILEAGE_ATTESTATION, validateTrips } from "../../lib/mileage.mjs";
 
 const DEFAULT_PROMPT_LEVELS = [
@@ -1004,6 +1004,7 @@ onChange={(e) => {
           />
         </div>
 
+        {mileageSettings?.googleLookupPractice && <MileageLookupPractice key={selectedParticipant.id} participantId={selectedParticipant.id} />}
         <MileageTrips participantId={selectedParticipant.id} shiftDate={shiftDate}
           settings={mileageSettings} eligible={canAddMileage} trips={mileageTrips}
           goals={visibleGoals.filter(goal => selectedGoals.includes(String(goal.id)))} onChange={changeMileage} />

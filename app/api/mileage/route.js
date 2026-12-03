@@ -44,8 +44,9 @@ async function draftExists(ctx, id) {
 export async function GET(request) {
   const query = new URL(request.url).searchParams;
   const role = query.get("role"), id = query.get("participantId");
-  const ctx = await mileageAccess(request, id, role);
+  const ctx = await mileageAccess(request, id, role, { allowGooglePractice: true });
   if (ctx.response) return ctx.response;
+  if (ctx.googlePracticeOnly) return json({ enabled: false, ready: false, home: "", trips: [], googleLookupPractice: true });
   const { db, worker } = ctx;
   if (role === "admin") {
     const workerId = query.get("workerId");
@@ -256,29 +257,29 @@ export async function POST(request) {
 async function googleLookup(request, id, body) {
   const role = new URL(request.url).searchParams.get("role");
   if (role !== "worker" && role !== "cle") return bad("Invalid access.", 403);
-  const ctx = await mileageAccess(request, id, role);
+  const ctx = await mileageAccess(request, id, role, { allowGooglePractice: true });
   if (ctx.response) return ctx.response;
-  if (!googleMileageAllowed(role, ctx)) return bad("Google lookup isn’t enabled for this account.", 403);
+  if (!ctx.googlePracticeOnly && !googleMileageAllowed(role, ctx)) return bad("Google lookup isn’t enabled for this account.", 403);
   const { db, participant, worker } = ctx;
   const [configuration, signer] = await Promise.all([
     db.from("mileage_participants").select("enabled,home_address").eq("participant_id", id).maybeSingle(),
-    role === "cle" ? loadCleAccountName(db, participant, true) : db.from("mileage_workers").select("worker_id")
+    ctx.googlePracticeOnly ? {} : role === "cle" ? loadCleAccountName(db, participant, true) : db.from("mileage_workers").select("worker_id")
       .eq("workspace_id", participant.workspace_id).eq("worker_id", worker.id).maybeSingle(),
   ]);
   if (configuration.error || signer.error) return unavailable();
-  if (!configuration.data || (role === "worker" ? !configuration.data.enabled || !signer.data : !signer.pplId)) {
+  if (!ctx.googlePracticeOnly && (!configuration.data || (role === "worker" ? !configuration.data.enabled || !signer.data : !signer.pplId))) {
     return bad("Complete mileage setup before using Google lookup.", 403);
   }
   if (!googleMileageThrottle(ctx.user.id)) return bad("Too many lookups. Wait a minute or continue with manual entry.", 429);
   try {
     if (body.action === "google-search") {
-      const query = googlePublicQuery(body.text, configuration.data.home_address, participant.name);
+      const query = googlePublicQuery(body.text, configuration.data?.home_address, participant.name);
       if (!query) return bad("Enter a public destination. Enter private addresses directly on the mileage form.");
       return json({ suggestions: await searchGoogleMileage(query, ctx) });
     }
     const address = await viewGoogleMileageAddress(body.token, ctx);
     if (address === null) return bad("This result expired. Please search again.");
-    return json({ address: googlePublicQuery(address, configuration.data.home_address, participant.name) ? address : "" });
+    return json({ address: googlePublicQuery(address, configuration.data?.home_address, participant.name) ? address : "" });
   } catch {
     return bad("Google lookup is temporarily unavailable. You can still enter the address manually.", 503);
   }
