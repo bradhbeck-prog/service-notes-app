@@ -174,6 +174,7 @@ function KnownMileageRoutes({ id, participantId, role, onUse, onClose }) {
             return <li key={route.id} style={{ marginBottom: 12, overflowWrap: "anywhere" }}>
               <div id={description}>
                 {route.label && <strong>{route.label}</strong>}
+                {route.personal && <small style={{ display: "block" }}>My saved route</small>}
                 <div>From: {route.origin}</div>
                 <div>To: {route.destination}</div>
                 <small>Saved distance: {route.distance} mi</small>
@@ -462,6 +463,8 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
   const [nameOverride, setNameOverride] = useState(null);
   const [attested, setAttested] = useState(false), [signed, setSigned] = useState(false);
   const name = nameOverride ?? cleSigningName ?? "";
+  const standalone = log.source === "worker-standalone";
+  const canEmail = emailEnabled && !standalone;
   async function download(mileage) {
     await run(async () => {
       if (mileage) return downloadMileageLog(participantId, log.note_id, log.source);
@@ -476,24 +479,25 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
     setOpen(e.currentTarget.open);
     if (!e.currentTarget.open) setSigned(false);
   }}>
-    <summary>{showDate(log.service_date)} · {log.workerName}{log.source === "cle" ? " (CLE)" : ""} · {total(log.trips)} mi · {
+    <summary>{showDate(log.service_date)} · {log.workerName}{log.source === "cle" ? " (CLE)" : standalone ? " (mileage only)" : ""} · {total(log.trips)} mi · {
       log.delivery_status === "sent" ? "Email accepted for delivery" : log.delivery_status === "sending" ? "Email not confirmed" : log.cle_signed_at ? "Signed" : "Awaiting signature"
     }</summary>
     {log.delivery_status !== "sent" && <MileageAgeWarning date={log.service_date} />}
     <ol style={{ overflowWrap: "anywhere" }}>{log.trips.map((trip, i) =>
       <li key={i} style={{ marginBottom: 10 }}>{trip.origin} → {trip.destination}<br />{trip.purpose} · {trip.miles} mi</li>)}</ol>
-    {log.source !== "cle" && <button type="button" disabled={busy} onClick={() => download(false)}>Download service note</button>}
+    {log.source === "worker" && <button type="button" disabled={busy} onClick={() => download(false)}>Download service note</button>}
     {log.cle_signed_at ? <div style={actions}>
       <button type="button" disabled={busy} onClick={() => download(true)}>Download signed mileage log</button>
-      {emailEnabled && log.delivery_status === "sending" && <button type="button" disabled={busy}
+      {canEmail && log.delivery_status === "sending" && <button type="button" disabled={busy}
         onClick={() => run(() => mileageRequest("cle", participantId, { body: { action: "retry", noteId: log.note_id } }))}>Retry PPL email</button>}
       {log.delivery_status === "sending" && <span>Check delivery before sending this log yourself.</span>}
     </div> : open && <form onSubmit={event => {
       event.preventDefault();
       const signature = mileageSignatureImage(pad.current);
       if (!signature) return;
-      if (emailEnabled && !window.confirm("Sign this mileage log and email it to PPL? Do not also submit it in MyAccount.")) return;
-      run(() => mileageRequest("cle", participantId, { body: { action: "approve", noteId: log.note_id, name, attested, signature, sendToPpl: emailEnabled === true } }));
+      if (canEmail && !window.confirm("Sign this mileage log and email it to PPL? Do not also submit it in MyAccount.")) return;
+      run(() => mileageRequest("cle", participantId, { body: { action: standalone ? "approve-standalone" : "approve",
+        noteId: log.note_id, name, attested, signature, sendToPpl: canEmail === true } }));
     }}>
       <fieldset disabled={busy} style={box}>
         <legend>CLE signature</legend>
@@ -507,7 +511,7 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
         <SignatureCanvas ref={pad} penColor="black" clearOnResize={false} onEnd={() => setSigned(!pad.current.isEmpty())}
           canvasProps={{ "aria-label": "Draw CLE signature", style: { display: "block", width: "100%", maxWidth: 500, height: 125, background: "white", touchAction: "none", border: "1px solid #888" } }} />
         <div style={actions}><button type="button" onClick={() => { pad.current.clear(); setSigned(false); }}>Clear signature</button>
-          <button type="submit" disabled={!attested || !signed || !name.trim()}>{emailEnabled ? "Sign & email to PPL" : "Approve and sign"}</button></div>
+          <button type="submit" disabled={!attested || !signed || !name.trim()}>{canEmail ? "Sign & email to PPL" : "Approve and sign"}</button></div>
       </fieldset>
     </form>}
   </details>;
@@ -619,7 +623,7 @@ export function MileageCle({ participantId, style }) {
       : <p>Add an ISP goal to log your own mileage.</p>
       : data.ready && <p>To log your own mileage, ask your administrator to save your CLE name and PPL ID.</p>}
     {pending > 0 && <h3>Worker mileage to review</h3>}
-    {data.logs.map(log => <MileageApproval key={log.note_id} {...{ participantId, log, busy, run }}
+    {data.logs.map(log => <MileageApproval key={`${log.source}:${log.note_id}`} {...{ participantId, log, busy, run }}
       cleSigningName={data.cleSigningName} emailEnabled={data.emailEnabled} />)}
     <details ref={archive} style={box}>
       <summary><strong>Saved mileage logs</strong></summary>

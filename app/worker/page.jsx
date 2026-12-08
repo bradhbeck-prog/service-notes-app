@@ -12,6 +12,7 @@ import { LateSubmissionDialog, NoteHelp } from "../components/WorkerNoteDialogs"
 import { easternShiftDefaults, shiftInterval, suggestedEndDate } from "../../lib/shift-dates.mjs";
 import { noteGoalGroups } from "../../lib/goal-category-order.mjs";
 import { MileageLookupPractice, MileageTrips, mileageRequest, mileageSignatureImage } from "../components/Mileage";
+import { WorkerMileage, workerMileageRequest } from "../components/WorkerMileage";
 import { mileageService, MILEAGE_ATTESTATION, validateTrips } from "../../lib/mileage.mjs";
 
 const DEFAULT_PROMPT_LEVELS = [
@@ -119,6 +120,8 @@ export default function Page() {
   const [worker, setWorker] = useState(null);
   const [participants, setParticipants] = useState([]);
   const [selectedParticipant, setSelectedParticipant] = useState(null);
+  const [mileageParticipant, setMileageParticipant] = useState(null);
+  const [mileageReadyIds, setMileageReadyIds] = useState([]);
   const [noteText, setNoteText] = useState("");
   const [shiftDate, setShiftDate] = useState(getTodayDate());
   const [endDateOverride, setEndDateOverride] = useState(null);
@@ -174,6 +177,26 @@ useEffect(() => {
   window.addEventListener("beforeunload", warn);
   return () => window.removeEventListener("beforeunload", warn);
 }, [dirty]);
+
+useEffect(() => {
+  if (!worker || selectedParticipant || mileageParticipant || !participants.length) return;
+  const controller = new AbortController();
+  setMileageReadyIds([]);
+  Promise.all(participants.map(async participant => {
+    try {
+      const settings = await workerMileageRequest(participant.id, { signal: controller.signal, statusOnly: true });
+      return settings.ready ? participant.id : null;
+    } catch { return null; }
+  })).then(ids => { if (!controller.signal.aborted) setMileageReadyIds(ids.filter(Boolean)); });
+  return () => controller.abort();
+}, [worker, selectedParticipant, mileageParticipant, participants]);
+
+function returnToParticipants() {
+  if (dirty && !window.confirm("Leave this note? Changes since your last save will be lost.")) return;
+  setDirty(false);
+  setSelectedParticipant(null);
+  setMessage("");
+}
 
 function resetEditorForParticipant(participant) {
   const firstService = participant?.participant_services?.find((item) => item.active);
@@ -675,6 +698,11 @@ const visibleGoals = (selectedParticipant?.participant_goals || [])
 
 const groupedVisibleGoals = noteGoalGroups(visibleGoals, selectedParticipant?.goal_category_order);
 
+if (mileageParticipant) {
+  return <WorkerMileage key={mileageParticipant.id} participant={mileageParticipant}
+    onBack={() => setMileageParticipant(null)} />;
+}
+
 if (selectedParticipant) {
   return (
     <main
@@ -691,6 +719,9 @@ if (selectedParticipant) {
         margin: "0 auto",
       }}
     >
+      <button type="button" disabled={saving || loadingDraft} onClick={returnToParticipants} style={{ marginBottom: 12 }}>
+        ← Back to participants
+      </button>
       <div
         className="dn-worker-heading dn-worker-note-header"
         style={{
@@ -1192,12 +1223,7 @@ onChange={(e) => {
       </fieldset>
       <NoteActions busy={saving || loadingDraft} canClear={Boolean(dirty || currentNoteId)}
         onSubmit={() => handleSubmitNote()} onSave={handleSaveDraft} onClear={handleDeleteDraft}
-        onBack={() => {
-          if (dirty && !window.confirm("Leave this note? Changes since your last save will be lost.")) return;
-          setDirty(false);
-          setSelectedParticipant(null);
-          setMessage("");
-        }} />
+        onBack={returnToParticipants} />
       <LateSubmissionDialog open={lateSubmissionOpen} busy={saving}
         message={lateSubmissionOpen ? message : ""} onSubmit={handleSubmitNote}
         onClose={() => { setLateSubmissionOpen(false); setMessage(""); }} />
@@ -1390,10 +1416,11 @@ async function handleSaveDraft() {
         ) : (
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {participants.map((participant) => (
-              <button
-                key={participant.id}
+              <div key={participant.id} style={{ display: "flex", flexWrap: "wrap", alignItems: "stretch", gap: 8 }}>
+              <button type="button"
                 onClick={() => openParticipant(participant)}
                 style={{
+                  flex: "1 1 210px",
                   padding: 12,
                   fontSize: 16,
                   textAlign: "left",
@@ -1410,6 +1437,9 @@ async function handleSaveDraft() {
                   </span>
                 )}
               </button>
+              {mileageReadyIds.includes(participant.id) && <button type="button"
+                aria-label={`Mileage for ${participant.name}`} onClick={() => setMileageParticipant(participant)}>Mileage</button>}
+              </div>
             ))}
           </div>
         )}

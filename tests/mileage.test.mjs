@@ -286,3 +286,60 @@ test("the approval route keeps incomplete logs unsigned and requires explicit em
     delete globalThis.testMileageApproval;
   }
 });
+
+test("standalone worker mileage produces a completed two-signature PDF and never calls the PPL mailer", async () => {
+  const source = (await readFile(new URL("../app/api/mileage/route.js", import.meta.url), "utf8"))
+    .replace(/^import .*mileage-access\.js";$/m, [
+      "const mileageAccess = async (_request, id, role) => globalThis.testStandaloneMileageAccess(id, role);",
+      "const json = (body, status) => Response.json(body, { status });",
+    ].join("\n"))
+    .replace(/^import .*mileage-email\.js";$/m,
+      'const mileagePplEmailEnabled = () => true; const deliverMileage = () => { throw new Error("must not email"); };')
+    .replace(/from "\.\.\/\.\.\/\.\.\/lib\/([^"]+\.mjs)"/g,
+      (_, path) => "from " + JSON.stringify(new URL("../lib/" + path, import.meta.url).href));
+  const { POST } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+  const prior = process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED;
+  const { note_id: id, ...rest } = complete;
+  let log = { ...rest, id, cle_signed_at: null };
+  const writes = [];
+  const db = { from(table) {
+    assert.equal(table, "mileage_worker_claims");
+    const chain = { select: () => chain, eq: (key, value) => {
+      assert.equal(value, key === "id" ? id : complete.participant_id);
+      return chain;
+    }, maybeSingle: async () => ({ data: log }) };
+    return chain;
+  }, rpc: async (...args) => { writes.push(args); return { data: true }; } };
+  globalThis.testStandaloneMileageAccess = (p, role) => {
+    assert.equal(role, "cle");
+    return p === complete.participant_id ? { db, participant: { id: p }, user: { id: complete.cle_signed_by } }
+      : { response: Response.json({}, { status: 403 }) };
+  };
+  const post = p => POST(new Request("https://test.invalid/api/mileage", { method: "POST", body: JSON.stringify({
+    participantId: p, action: "approve-standalone", noteId: id,
+    attested: true, name: complete.cle_name, signature: complete.cle_signature, sendToPpl: true,
+  }) }));
+  try {
+    process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED = "true";
+    assert.equal((await post(uid(39))).status, 403);
+    log = { ...log, worker_signature: "" };
+    assert.equal((await post(complete.participant_id)).status, 422);
+    assert.equal(writes.length, 0);
+    log = { ...log, worker_signature: complete.worker_signature };
+    const saved = await post(complete.participant_id);
+    assert.equal(saved.status, 200);
+    assert.deepEqual((await saved.json()).download, { id, source: "worker-standalone" });
+    const [[name, args]] = writes;
+    assert.equal(name, "dreamnote_approve_worker_mileage_claim");
+    assert.equal(args.p_id, id);
+    assert.match(args.p_seal, /^[0-9a-f]{64}$/);
+    const pdf = await PDFDocument.load(Buffer.from(args.p_pdf, "base64"));
+    assert.equal(pdf.getPageCount(), 3);
+    const { XObject } = pdf.getPages()[2].node.normalizedEntries();
+    assert.equal(XObject.entries().filter(([, ref]) => pdf.context.lookup(ref)?.dict?.get(PDFName.of("Subtype")) === PDFName.of("Image")).length, 2);
+  } finally {
+    delete globalThis.testStandaloneMileageAccess;
+    if (prior === undefined) delete process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED;
+    else process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED = prior;
+  }
+});

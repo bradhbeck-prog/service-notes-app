@@ -8,6 +8,7 @@ import { deliverMileage, mileageFilename, mileagePplEmailEnabled } from "../../.
 import { loadCleAccountName } from "../../../lib/cle-account-name.mjs";
 import { calendarDay, easternShiftDefaults } from "../../../lib/shift-dates.mjs";
 import { googleMileageAllowed, googleMileageThrottle, googlePublicQuery, searchGoogleMileage, viewGoogleMileageAddress } from "../../../lib/google-mileage-lookup.mjs";
+import { listPersonalMileageRoutes, workerMileageToolsEnabled } from "../../../lib/mileage-worker-tools.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -21,12 +22,14 @@ const invalidForm = error => json({
 const setupCols = "first_name,last_name,ppl_id,home_address,enabled";
 const listCols = "note_id,service_date,worker_identity,worker_signed_at,trips,cle_signed_at,delivery_status";
 const historySize = 20;
+const workerClaimSource = "worker-standalone";
 
 async function signedHistory(db, participantId, userId, page) {
   if (!uuid(userId)) return null;
+  const sources = workerMileageToolsEnabled() ? "source.eq.worker,source.eq.worker-standalone" : "source.eq.worker";
   const { data, error } = await db.from("mileage_signed_history")
     .select("note_id,source,service_date,claimant_name,trips,cle_signed_at,delivery_status").eq("participant_id", participantId)
-    .or(`source.eq.worker,cle_signed_by.eq.${userId}`)
+    .or(`${sources},and(source.eq.cle,cle_signed_by.eq.${userId})`)
     .order("cle_signed_at", { ascending: false }).order("note_id").order("source")
     .range(page * historySize, (page + 1) * historySize);
   if (error) return null;
@@ -97,9 +100,11 @@ export async function GET(request) {
   if (noteId) {
     if (!uuid(noteId)) return bad("Invalid mileage log.");
     const solo = query.get("source") === "cle";
-    let lookup = db.from(solo ? "mileage_cle_logs" : "mileage_logs")
+    const workerClaim = query.get("source") === workerClaimSource;
+    if (workerClaim && !workerMileageToolsEnabled()) return bad("Mileage log not found.", 404);
+    let lookup = db.from(solo ? "mileage_cle_logs" : workerClaim ? "mileage_worker_claims" : "mileage_logs")
       .select("service_date,participant_identity,signed_pdf")
-      .eq("participant_id", id).eq(solo ? "id" : "note_id", noteId);
+      .eq("participant_id", id).eq(solo || workerClaim ? "id" : "note_id", noteId);
     if (solo) lookup = lookup.eq("cle_signed_by", ctx.user.id);
     const { data, error } = await lookup.maybeSingle();
     if (error) return unavailable();
@@ -115,16 +120,24 @@ export async function GET(request) {
     const data = await signedHistory(db, id, ctx.user.id, Number(value));
     return data ? json(data) : unavailable();
   }
-  const [config, pending, history, signer] = await Promise.all([
+  const [config, pending, history, signer, pendingClaims] = await Promise.all([
     db.from("mileage_participants").select("enabled,home_address").eq("participant_id", id).maybeSingle(),
     db.from("mileage_logs").select(listCols).eq("participant_id", id).is("cle_signed_at", null).order("service_date", { ascending: false }).limit(150),
     signedHistory(db, id, ctx.user.id, 0),
     loadCleAccountName(db, ctx.participant, true),
+    workerMileageToolsEnabled()
+      ? db.from("mileage_worker_claims").select("id,service_date,worker_identity,worker_signed_at,trips")
+        .eq("participant_id", id).is("cle_signed_at", null).order("service_date", { ascending: false }).limit(150)
+      : { data: [] },
   ]);
-  if (config.error || pending.error || !history || signer.error) return unavailable();
+  if (config.error || pending.error || !history || signer.error || pendingClaims.error) return unavailable();
   const logs = pending.data.map(({ worker_identity, ...log }) => ({
     ...log, source: "worker", workerName: `${worker_identity.first_name} ${worker_identity.last_name}`,
   }));
+  logs.push(...(pendingClaims.data || []).map(({ id, worker_identity, ...log }) => ({
+    ...log, note_id: id, source: workerClaimSource, workerName: `${worker_identity.first_name} ${worker_identity.last_name}`,
+  })));
+  logs.sort((a, b) => b.service_date.localeCompare(a.service_date));
   let standalone = null;
   if (config.data && signer.pplId) {
     const goals = await db.from("participant_goals").select("id,goal_label").eq("participant_id", id)
@@ -138,7 +151,8 @@ export async function GET(request) {
   });
 }
 
-async function listKnownMileageRoutes({ db, participant, worker }, role) {
+async function listKnownMileageRoutes(ctx, role) {
+  const { db, participant, worker } = ctx;
   const id = participant.id;
   const [configuration, profile] = await Promise.all([
     db.from("mileage_participants").select("enabled").eq("participant_id", id).maybeSingle(),
@@ -150,9 +164,14 @@ async function listKnownMileageRoutes({ db, participant, worker }, role) {
   if (!configuration.data || (role === "worker" ? !configuration.data.enabled || !profile.data : !profile.pplId)) {
     return bad("Finish mileage setup before using known routes.", 403);
   }
-  const { data, error } = await db.from("mileage_saved_routes").select("id,label,origin,destination,distance")
-    .eq("participant_id", id).order("label").order("destination");
-  return error ? unavailable() : json({ routes: data || [] });
+  const [shared, own] = await Promise.all([
+    db.from("mileage_saved_routes").select("id,label,origin,destination,distance")
+      .eq("participant_id", id).order("label").order("destination"),
+    role === "worker" && workerMileageToolsEnabled() ? listPersonalMileageRoutes(ctx) : { data: [] },
+  ]);
+  return shared.error || own.error ? unavailable() : json({
+    routes: [...(own.data || []).map(route => ({ ...route, personal: true })), ...(shared.data || [])],
+  });
 }
 
 function validIdentity(body) {
@@ -247,6 +266,7 @@ export async function POST(request) {
   }
   if (action === "cle-submit") return submitCleLog(ctx, body);
   if (action === "cle-suggestions") return cleRouteSuggestions(ctx, body);
+  if (action === "approve-standalone") return approveWorkerClaim(ctx, body);
   if (!["approve", "retry"].includes(action) || !uuid(body.noteId)) return bad("Invalid mileage action.");
   const { data: log, error } = await db.from("mileage_logs").select("*").eq("participant_id", id).eq("note_id", body.noteId).maybeSingle();
   if (error) return unavailable();
@@ -275,6 +295,34 @@ export async function POST(request) {
   const delivery = sendToPpl ? await deliverMileage(db, saved.data)
     : { message: "Mileage log signed and saved. It has not been emailed to PPL." };
   return json({ ...delivery, ...(delivery.manualForm ? {} : { download: { id: body.noteId, source: "worker" } }) });
+}
+
+async function approveWorkerClaim({ db, participant, user }, body) {
+  if (!workerMileageToolsEnabled() || !uuid(body.noteId)) return bad("Mileage log not found.", 404);
+  const { data: log, error } = await db.from("mileage_worker_claims").select("*")
+    .eq("participant_id", participant.id).eq("id", body.noteId).maybeSingle();
+  if (error) return unavailable();
+  if (!log) return bad("Mileage log not found.", 404);
+  if (log.cle_signed_at) return bad("This log is already signed. Refresh to see its status.", 409);
+  const name = clean(body.name), signature = normalizeMileageSignature(body.signature);
+  if (name.length < 2 || name.length > 130 || /[\r\n]/.test(name) || body.attested !== true) {
+    return bad("Enter your name and check the mileage certification.");
+  }
+  if (!signature) return bad("The drawn signature could not be read. Clear it and draw it again.");
+  const signedAt = new Date().toISOString();
+  let document;
+  try {
+    // The seal's legacy note_id slot holds the independent claim ID here.
+    document = await prepareWorkerMileagePdf({ ...log, note_id: log.id, cle_name: name,
+      cle_signature: signature, cle_signed_at: signedAt, cle_signed_by: user.id });
+  } catch (error) { return invalidForm(error); }
+  const saved = await db.rpc("dreamnote_approve_worker_mileage_claim", {
+    p_id: log.id, p_participant_id: participant.id, p_user_id: user.id, p_name: name, p_signature: signature,
+    p_signed_at: signedAt, p_pdf: document.signed_pdf, p_seal: document.signed_pdf_seal,
+  });
+  if (saved.error || !saved.data) return bad("The approval could not be saved. Refresh before trying again.", 409);
+  return json({ message: "Mileage log signed and saved. It has not been emailed to PPL.",
+    download: { id: log.id, source: workerClaimSource } });
 }
 
 async function googleLookup(request, id, body) {

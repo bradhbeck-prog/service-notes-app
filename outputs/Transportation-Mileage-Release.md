@@ -14,3 +14,12 @@ DreamNote uses all three pages of PPL's W7271 Transportation Mileage Log (v. 2, 
 Google Places and Routes were checked but not enabled. The standard terms limit persistence/export of Places and Routes data, which this permanent signed PDF needs. Revisit address and distance automation only with a provider or agreement that explicitly covers storing and sharing the results, appropriate privacy disclosures, and an explicit decision about sending home addresses to that provider.
 
 Current manual fallbacks: unusual overnight trips, more than eight trip rows, or mileage that needs to be changed after worker submission. Do not sign an inaccurate log. Ordinary service-note corrections do not alter the separate signed mileage snapshot.
+
+## Optional worker mileage tools
+
+After the earlier mileage migrations, apply DreamNote-Worker-Mileage-Tools.sql and DreamNote-Worker-Mileage-Goal-Visibility.sql, then set `DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED=true` and deploy. This adds a Mileage button on the worker participant picker only for assigned workers with mileage enabled and a saved PPL profile. The worker can return to the picker from the top of an open note, including when they work with only one participant.
+
+- New mileage logs use the actual transportation date, active ISP goals and a drawn worker signature. The CLE signs and downloads the same three-page form. The claim has no service-note record. Use it only for trips not already logged; it does not replace any service documentation. The separate worker log does not automatically email PPL.
+- In Administrator → participant → Goals, uncheck **Show in standalone mileage logs** for goals that workers shouldn't pick as a trip purpose on the standalone form. Goals are included by default. This does not affect service notes, mileage attached to a service note, the CLE's own mileage options, or previously submitted logs.
+- My saved routes are scoped to the signed-in worker and participant. They appear alongside shared routes in Known routes, including reverse selection, on both worker mileage forms. Workers can edit or remove their own routes without changing past claims. No Google results are automatically saved.
+- Test with fictional worker/participant records before enabling this in production. Verify the worker can send a log for CLE review, the CLE can download the signed PDF, and a different worker sees neither the personal routes nor the submitted claim.

@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 import { saveGoalCategoryOrder, updateRenamedCategoryPosition } from "../../../../lib/save-goal-category-order.js";
 import { CLE_PPL_FIELDS, currentCleName, normalizeCleEmail, parseClePrintedName, validClePplId } from "../../../../lib/cle-account-name.mjs";
+import { workerMileageToolsEnabled } from "../../../../lib/mileage-worker-tools.mjs";
 
 export const runtime = "nodejs";
 
@@ -46,24 +47,25 @@ export async function GET(request) {
   const context = await getAdminContext(request);
   if (context.response) return context.response;
   const { admin, membership } = context;
+  const workerMileageTools = workerMileageToolsEnabled();
 
   const { data: participants, error } = await admin.from("participants").select(`
     id, name, cle_email, cle_auth_user_id, cle_invited_at, active, service_name, workspace_id, prompt_levels, goal_category_order,
     participant_services (id, service_name, active),
     participant_goals (
       id, participant_id, participant_service_id, applicable_service_ids, goal_label, category_name,
-      sort_order, active, requires_detail, requires_prompt_level, detail_prompt
+      sort_order, active, requires_detail, requires_prompt_level, detail_prompt${workerMileageTools ? ", show_in_worker_mileage" : ""}
     ),
     participant_outcomes (id, outcome_phrase, outcome_statement, outcome_action_plan)
   `).eq("workspace_id", membership.workspace_id).eq("active", true).order("name");
   if (error) return json({ error: error.message }, 400);
   const rows = participants || [];
-  if (!rows.length) return json({ participants: rows });
+  if (!rows.length) return json({ participants: rows, workerMileageTools });
   const contacts = await admin.from("participant_cle_contact_names").select(CLE_PPL_FIELDS)
     .in("participant_id", rows.map(participant => participant.id));
-  if (contacts.error) return json({ participants: rows });
+  if (contacts.error) return json({ participants: rows, workerMileageTools });
   const byParticipantId = new Map((contacts.data || []).map(contact => [contact.participant_id, contact]));
-  return json({ participants: rows.map(participant => {
+  return json({ workerMileageTools, participants: rows.map(participant => {
     const contact = byParticipantId.get(participant.id);
     const name = currentCleName(participant, contact);
     return { ...participant, cle_contact_name: name, cle_ppl_id: name ? contact.ppl_id || "" : "" };
@@ -201,6 +203,8 @@ export async function POST(request) {
       detail_prompt: goal.requiresDetail ? String(goal.detailPrompt || "").trim() || null : null,
       active: true,
       sort_order: sortOrder,
+      ...(workerMileageToolsEnabled() && typeof goal.showInWorkerMileage === "boolean"
+        ? { show_in_worker_mileage: goal.showInWorkerMileage } : {}),
     };
     const { data: saved, error } = existingGoal
       ? await admin.from("participant_goals").update(values).eq("id", goalId).eq("participant_id", participantId).select("id").single()

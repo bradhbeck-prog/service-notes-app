@@ -40,7 +40,8 @@ test("empty names can clear a saved name, but invalid values are rejected", () =
 const source = (await readFile(new URL("../app/api/admin/participant-config/route.js", import.meta.url), "utf8"))
   .replace(/^import .*@supabase\/supabase-js";$/m, "const createClient = () => globalThis.cleContactTestDb;")
   .replace(/^import .*save-goal-category-order.js";$/m, "")
-  .replace('"../../../../lib/cle-account-name.mjs"', JSON.stringify(new URL("../lib/cle-account-name.mjs", import.meta.url).href));
+  .replace(/from "\.\.\/\.\.\/\.\.\/\.\.\/lib\/([^"]+\.mjs)"/g,
+    (_, file) => "from " + JSON.stringify(new URL("../lib/" + file, import.meta.url).href));
 const { POST } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 const settings = "https://test.invalid/api/admin/participant-config";
 process.env.NEXT_PUBLIC_SUPABASE_URL = "https://test.invalid";
@@ -83,4 +84,47 @@ test("the general admin endpoint saves the name with the current identity, witho
   const denied = stub(false);
   assert.equal((await save()).status, 403);
   assert.equal(denied.length, 0);
+});
+
+test("admin goal edits can hide only the standalone mileage option", async () => {
+  const original = process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED;
+  const goal = { id: "dishes", goalLabel: "Wash dishes", categoryName: "Home skills" };
+  const goalUpdates = [];
+  const admin = {
+    auth: { getUser: async () => ({ data: { user: { id: "owner" } } }) },
+    from(table) {
+      const chain = {};
+      for (const method of ["select", "eq", "in", "limit"]) chain[method] = () => chain;
+      chain.maybeSingle = async () => ({ data: {
+        workspace_memberships: { workspace_id: "test-workspace", role: "owner" },
+        participants: participant,
+        participant_goals: { id: goal.id, category_name: goal.categoryName, sort_order: 1 },
+      }[table] });
+      chain.update = values => { assert.equal(table, "participant_goals"); goalUpdates.push(values); return chain; };
+      chain.single = async () => ({ data: { id: goal.id } });
+      chain.then = resolve => { assert.equal(table, "participant_services"); resolve({ data: [] }); };
+      return chain;
+    },
+  };
+  globalThis.cleContactTestDb = admin;
+  const setGoal = fields => POST(new Request(settings, {
+    method: "POST", headers: { Authorization: "Bearer fake" },
+    body: JSON.stringify({ action: "save_goal", participantId: participant.id, goal: { ...goal, ...fields } }),
+  }));
+  try {
+    process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED = "false";
+    assert.equal((await setGoal({ showInWorkerMileage: false })).status, 200);
+    assert.ok(!("show_in_worker_mileage" in goalUpdates[0]));
+    process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED = "true";
+    assert.equal((await setGoal({ showInWorkerMileage: false })).status, 200);
+    assert.equal(goalUpdates[1].show_in_worker_mileage, false);
+    assert.equal(goalUpdates[1].active, true);
+    assert.equal((await setGoal({ showInWorkerMileage: true })).status, 200);
+    assert.equal(goalUpdates[2].show_in_worker_mileage, true);
+    assert.equal((await setGoal({})).status, 200);
+    assert.ok(!("show_in_worker_mileage" in goalUpdates[3]));
+  } finally {
+    if (original === undefined) delete process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED;
+    else process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED = original;
+  }
 });

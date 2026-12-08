@@ -86,6 +86,7 @@ export default function AdminDashboard() {
   const [selectedPromptLevels, setSelectedPromptLevels] = useState(DEFAULT_PROMPT_LEVELS);
   const [savingPrompts, setSavingPrompts] = useState(false);
   const [editingGoalId, setEditingGoalId] = useState("");
+  const [workerMileageTools, setWorkerMileageTools] = useState(false);
   const [savingGoal, setSavingGoal] = useState(false);
   const [renamingCategory, setRenamingCategory] = useState("");
   const [categoryRenameDraft, setCategoryRenameDraft] = useState("");
@@ -106,6 +107,7 @@ export default function AdminDashboard() {
     requiresDetail: false,
     requiresPromptLevel: false,
     detailPrompt: "",
+    showInWorkerMileage: true,
   });
 
   useEffect(() => {
@@ -137,6 +139,7 @@ export default function AdminDashboard() {
       return;
     }
     const participantRows = participantResult.participants || [];
+    setWorkerMileageTools(participantResult.workerMileageTools === true);
     const ids = (participantRows || []).map((row) => row.id);
     const { data: assignmentRows } = ids.length ? await supabase.from("worker_participants").select("worker_id, participant_id").in("participant_id", ids) : { data: [] };
     const { data: workerRows } = await supabase.from("workers")
@@ -246,7 +249,7 @@ export default function AdminDashboard() {
 
   function clearGoalDraft() {
     setEditingGoalId("");
-    setGoalDraft({ categoryName: "", goalLabel: "", serviceIds: activeParticipantServices.map((service) => service.id), requiresDetail: false, requiresPromptLevel: false, detailPrompt: "" });
+    setGoalDraft({ categoryName: "", goalLabel: "", serviceIds: activeParticipantServices.map((service) => service.id), requiresDetail: false, requiresPromptLevel: false, detailPrompt: "", showInWorkerMileage: true });
   }
 
   function editGoal(goal) {
@@ -264,6 +267,7 @@ export default function AdminDashboard() {
       requiresDetail: Boolean(goal.requires_detail),
       requiresPromptLevel: Boolean(goal.requires_prompt_level),
       detailPrompt: goal.detail_prompt || "",
+      showInWorkerMileage: goal.show_in_worker_mileage !== false,
     });
     document.getElementById("goal-editor")?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
@@ -289,6 +293,7 @@ export default function AdminDashboard() {
           requiresDetail: goalDraft.requiresDetail,
           requiresPromptLevel: goalDraft.requiresPromptLevel,
           detailPrompt: goalDraft.detailPrompt,
+          ...(workerMileageTools ? { showInWorkerMileage: goalDraft.showInWorkerMileage } : {}),
         },
       });
       setMessage(result.message);
@@ -590,6 +595,12 @@ export default function AdminDashboard() {
             <label style={checkLabel}><input type="checkbox" checked={goalDraft.requiresPromptLevel} onChange={(e) => setGoalDraft({ ...goalDraft, requiresPromptLevel: e.target.checked })} /> Ask the worker to select a prompt level</label>
             <label style={checkLabel}><input type="checkbox" checked={goalDraft.requiresDetail} onChange={(e) => setGoalDraft({ ...goalDraft, requiresDetail: e.target.checked })} /> Ask the worker for written details</label>
             {goalDraft.requiresDetail && <Field label="Detail question"><input value={goalDraft.detailPrompt} onChange={(e) => setGoalDraft({ ...goalDraft, detailPrompt: e.target.value })} placeholder="What should the worker describe?" style={input} /></Field>}
+            {workerMileageTools && <div style={{ marginBottom: 14 }}>
+              <label style={{ ...checkLabel, marginBottom: 0 }}><input type="checkbox" checked={goalDraft.showInWorkerMileage}
+                aria-describedby="goal-mileage-explanation"
+                onChange={(e) => setGoalDraft({ ...goalDraft, showInWorkerMileage: e.target.checked })} /> Show in standalone mileage logs</label>
+              <small id="goal-mileage-explanation" style={{ color: C.muted }}>Controls whether workers can pick this goal as a trip purpose on a mileage-only log. Service notes are unchanged.</small>
+            </div>}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}><button type="submit" disabled={savingGoal || servicesDirty} style={{ ...button, opacity: savingGoal || servicesDirty ? .6 : 1 }}>{savingGoal ? "Saving…" : editingGoalId ? "Save Changes" : "Add Goal"}</button>{editingGoalId && <button type="button" onClick={clearGoalDraft} style={secondary}>Cancel</button>}</div>
           </form>
         </details>
