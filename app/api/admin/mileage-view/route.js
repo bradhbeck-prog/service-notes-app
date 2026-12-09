@@ -70,7 +70,7 @@ export async function GET(request) {
     ready: true, enabled: settings.enabled === true, emailEnabled: process.env.DREAMNOTE_PPL_MILEAGE_EMAIL === "true" && settings.ppl_auto_send === true,
     logs: [...pending.data, ...standalone.data].map(namedLog).sort((a, b) => b.service_date.localeCompare(a.service_date)),
     history: history.data.slice(0, 20).map(({ claimant_name, ...log }) => ({ ...log, workerName: claimant_name })),
-    more: history.data.length > 20, cleSigningName: signer.name,
+    more: history.data.length > 20, cleSigningName: signer.name, previewRoutes: routes.data || [],
     standalone: signer.pplId ? { home: settings.home_address, goals: goals.data || [], previewRoutes: routes.data || [],
       googleLookup: googleMileageAllowed("cle", { participant, user: { id: participant.cle_auth_user_id } }) } : null,
   });

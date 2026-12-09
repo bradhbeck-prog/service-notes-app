@@ -190,15 +190,16 @@ function KnownMileageRoutes({ id, participantId, role, onUse, onClose, previewRo
             return <li key={route.id} style={{ marginBottom: 12, overflowWrap: "anywhere" }}>
               <div id={description}>
                 {route.label && <strong>{route.label}</strong>}
-                {route.personal && <small style={{ display: "block" }}>My saved route</small>}
+                {route.personal ? <small style={{ display: "block" }}>My saved route</small>
+                  : route.shared && <small style={{ display: "block" }}>Shared with team</small>}
                 <div>From: {route.origin}</div>
                 <div>To: {route.destination}</div>
                 <small>Saved distance: {route.distance} mi</small>
               </div>
-              <div style={actions}>
+              {onUse && <div style={actions}>
                 <button type="button" aria-describedby={description} onClick={() => onUse(route, false, shown.routes)}>Use this route</button>
                 <button type="button" aria-describedby={description} onClick={() => onUse(route, true, shown.routes)}>Use reverse trip</button>
-              </div>
+              </div>}
             </li>;
           })}
         </ul>}
@@ -622,6 +623,9 @@ function CleOwnMileage({ participantId, settings, name, busy, emailEnabled, onSu
 export function MileageCle({ participantId, style, readOnly = false }) {
   const [data, setData] = useState(null), [busy, setBusy] = useState(false), [status, setStatus] = useState("");
   const [ownOpen, setOwnOpen] = useState(false), [page, setPage] = useState(0);
+  const [teamRoutesOpen, setTeamRoutesOpen] = useState(false);
+  const teamRoutesId = useId();
+  const teamRoutesButton = useRef(null);
   const [downloadReady, setDownloadReady] = useState(null), [manualForm, setManualForm] = useState(false);
   const archive = useRef(null);
   const issue = useRef(null);
@@ -678,6 +682,13 @@ export function MileageCle({ participantId, style, readOnly = false }) {
         const enabled = e.target.checked;
         run(() => mileageRequest("cle", participantId, { body: { action: "toggle", enabled } }));
       }} /> Allow workers to add mileage to eligible notes</label> : <p>Ask your administrator to finish mileage setup.</p>}
+    {data.ready && <div style={actions}>
+      <button type="button" ref={teamRoutesButton} aria-expanded={teamRoutesOpen} aria-controls={teamRoutesOpen ? teamRoutesId : undefined}
+        onClick={() => setTeamRoutesOpen(value => !value)}>Known routes for this participant</button>
+    </div>}
+    {data.ready && teamRoutesOpen && <KnownMileageRoutes id={teamRoutesId} participantId={participantId} role="cle"
+      previewRoutes={readOnly ? data.previewRoutes || [] : undefined}
+      onClose={() => { setTeamRoutesOpen(false); teamRoutesButton.current?.focus(); }} />}
     <p ref={issue} tabIndex={-1} role={manualForm ? "alert" : "status"}>{status}</p>
     {manualForm && <p><a href={blankPplForm} target="_blank" rel="noopener noreferrer">Download the official blank PPL mileage form</a></p>}
     {downloadReady && <button type="button" disabled={busy}

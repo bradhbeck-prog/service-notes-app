@@ -25,7 +25,7 @@ export async function workerMileageRequest(participantId, { body, signal, status
 const field = { display: "block", width: "100%", boxSizing: "border-box", margin: "5px 0 12px", padding: 8, font: "inherit" };
 const row = { display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 12 };
 const signatureStyle = { display: "block", width: "100%", maxWidth: 500, height: 125, background: "white", touchAction: "none", border: "1px solid #888" };
-const blankRoute = { id: "", label: "", origin: "", destination: "", distance: "" };
+const blankRoute = { id: "", label: "", origin: "", destination: "", distance: "", scope: "shared" };
 
 function StandaloneMileageForm({ participantId, settings, busy, run, onDirty, onSaved, readOnly }) {
   const pad = useRef(null);
@@ -69,29 +69,38 @@ function StandaloneMileageForm({ participantId, settings, busy, run, onDirty, on
 
 function PersonalRouteForm({ settings, busy, run, onDirty, readOnly }) {
   const [route, setRoute] = useState(blankRoute);
-  function choose(next) { setRoute(next); onDirty(Boolean(next.id || next.origin || next.destination || next.label || next.distance)); }
+  const hasEdits = item => Boolean(item.id || item.origin || item.destination || item.label || item.distance);
+  function choose(next) { setRoute(next); onDirty(hasEdits(next)); }
   return <>
-    <h2>My saved routes</h2>
-    <p>Only you can use these routes for this participant. Find them under <strong>Known routes</strong> when adding a trip.</p>
-    {readOnly && <p>Try adding a practice route. The worker’s private routes are not opened, and practice routes disappear when you leave this view.</p>}
+    <h2>Saved routes</h2>
+    {readOnly ? <p>Try adding a practice route. The worker’s private routes are not opened, and practice routes disappear when you leave this view.</p>
+      : <p>New routes are shared with this participant’s workers and CLE under <strong>Known routes</strong>. Only save addresses they should be able to see.</p>}
     {settings.routes.length > 0 && <ul style={{ paddingLeft: 18 }}>
       {settings.routes.map(item => <li key={item.id} style={{ marginBottom: 12, overflowWrap: "anywhere" }}>
         {item.label && <strong>{item.label}<br /></strong>}
         {item.origin} → {item.destination} · {item.distance} mi
+        <small style={{ display: "block" }}>{readOnly ? "Practice only" : item.scope === "private" ? "Private · only you can see it" : "Shared with the team"}</small>
         <div style={row}>
           <button type="button" disabled={busy} onClick={() => {
-            if (!Object.values(route).some(Boolean) || window.confirm("Discard changes to this route?")) choose(item);
+            if (!hasEdits(route) || window.confirm("Discard changes to this route?")) choose(item);
           }}>Edit route</button>
+          {!readOnly && item.scope === "private" && <button type="button" disabled={busy} onClick={async () => {
+            if (window.confirm("Share this route’s pickup, destination, name, and miles with this participant’s workers and CLE?")
+              && await run({ action: "share-route", routeId: item.id, shareWithTeam: true }, true) && route.id === item.id) choose(blankRoute);
+          }}>Share with team</button>}
           <button type="button" disabled={busy} onClick={async () => {
-            if ((readOnly || window.confirm("Remove this saved route? Submitted mileage logs won’t change."))
-              && await run({ action: "remove-route", routeId: item.id }, true) && route.id === item.id) choose(blankRoute);
+            if ((readOnly || window.confirm(item.scope === "shared"
+              ? "Remove this route from Known routes for the whole team? Submitted logs won’t change."
+              : "Remove this private route? Submitted logs won’t change."))
+              && await run({ action: "remove-route", routeId: item.id, scope: item.scope }, true) && route.id === item.id) choose(blankRoute);
           }}>Remove route</button>
         </div>
       </li>)}
     </ul>}
     <form onSubmit={async event => {
       event.preventDefault();
-      if (await run({ action: "save-route", routeId: route.id, ...route }, true)) choose(blankRoute);
+      const shareWithTeam = !route.id || route.scope === "shared";
+      if (await run({ ...route, action: "save-route", routeId: route.id, shareWithTeam }, true)) choose(blankRoute);
     }}>
       <fieldset disabled={busy}>
         <legend>{route.id ? "Edit a route" : "Add a route"}</legend>
@@ -104,7 +113,7 @@ function PersonalRouteForm({ settings, busy, run, onDirty, readOnly }) {
         <div style={row}>
           <button type="button" onClick={() => choose({ ...route, origin: settings.home })}>Use home as pickup</button>
           <button type="button" onClick={() => choose({ ...route, destination: settings.home })}>Use home as destination</button>
-          <button type="submit">{readOnly ? "Try saving a route" : "Save route"}</button>
+          <button type="submit">{readOnly ? "Try saving a route" : route.scope === "private" ? "Save private route" : "Save shared route"}</button>
           {route.id && <button type="button" onClick={() => choose(blankRoute)}>Cancel edit</button>}
         </div>
       </fieldset>
@@ -140,7 +149,7 @@ export function WorkerMileage({ participant, onBack, previewSettings = null }) {
         const existing = settings.routes.find(item => item.id !== body.routeId
           && item.origin_key === route.origin_key && item.destination_key === route.destination_key);
         if (existing) { setStatus("That direction is already in your practice routes."); return false; }
-        const practice = { ...route, origin, destination, label, distance, id: body.routeId || crypto.randomUUID(), personal: true };
+        const practice = { ...route, origin, destination, label, distance, id: body.routeId || crypto.randomUUID(), scope: "shared", personal: true };
         setSettings(value => ({ ...value, routes: [...value.routes.filter(item => item.id !== practice.id), practice] }));
         setStatus("Practice route added to this view only."); return true;
       }
@@ -180,7 +189,7 @@ export function WorkerMileage({ participant, onBack, previewSettings = null }) {
       <button type="button" disabled={busy} aria-pressed={screen === "claim"}
         onClick={() => { if (screen !== "claim") leave(() => setScreen("claim")); }}>New mileage log</button>
       <button type="button" disabled={busy} aria-pressed={screen === "routes"}
-        onClick={() => { if (screen !== "routes") leave(() => setScreen("routes")); }}>My saved routes</button>
+        onClick={() => { if (screen !== "routes") leave(() => setScreen("routes")); }}>Saved routes</button>
     </div>}
     <p role="status">{status}</p>
     {settings && screen === "claim" && <StandaloneMileageForm participantId={participant.id}

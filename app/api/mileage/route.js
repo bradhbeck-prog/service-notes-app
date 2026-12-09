@@ -175,10 +175,10 @@ async function listKnownMileageRoutes(ctx, role) {
     db.from("mileage_participants").select("enabled").eq("participant_id", id).maybeSingle(),
     role === "worker" ? db.from("mileage_workers").select("worker_id")
       .eq("workspace_id", participant.workspace_id).eq("worker_id", worker.id).maybeSingle()
-      : loadCleAccountName(db, participant, true),
+      : {},
   ]);
   if (configuration.error || profile.error) return unavailable();
-  if (!configuration.data || (role === "worker" ? !configuration.data.enabled || !profile.data : !profile.pplId)) {
+  if (!configuration.data || (role === "worker" && (!configuration.data.enabled || !profile.data))) {
     return bad("Finish mileage setup before using known routes.", 403);
   }
   const [shared, own] = await Promise.all([
@@ -187,7 +187,7 @@ async function listKnownMileageRoutes(ctx, role) {
     role === "worker" && workerMileageToolsEnabled() ? listPersonalMileageRoutes(ctx) : { data: [] },
   ]);
   return shared.error || own.error ? unavailable() : json({
-    routes: [...(own.data || []).map(route => ({ ...route, personal: true })), ...(shared.data || [])],
+    routes: [...(own.data || []).map(route => ({ ...route, personal: true })), ...(shared.data || []).map(route => ({ ...route, shared: true }))],
   });
 }
 

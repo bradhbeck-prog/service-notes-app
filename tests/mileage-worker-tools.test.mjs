@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { knownMileageTripFields } from "../lib/mileage.mjs";
-import { listPersonalMileageRoutes, parsePersonalMileageRoute } from "../lib/mileage-worker-tools.mjs";
+import { listOwnedSharedMileageRoutes, listPersonalMileageRoutes, parsePersonalMileageRoute } from "../lib/mileage-worker-tools.mjs";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const [workspace, participant, worker, workerLogin, cle, claim, goal, other] = [1, 2, 3, 4, 5, 6, 7, 8].map(id);
@@ -23,9 +23,13 @@ test("personal routes validate and use either direction with the driver's editab
 test("the personal route query scopes both worker and participant", async () => {
   const filters = [];
   const query = { select: () => query, eq: (...pair) => { filters.push(pair); return query; }, order: () => query };
-  const db = { from(name) { assert.equal(name, "mileage_worker_saved_routes"); return query; } };
+  const tables = [];
+  const db = { from(name) { tables.push(name); return query; } };
   await listPersonalMileageRoutes({ db, participant: { id: participant }, worker: { id: worker } });
-  assert.deepEqual(filters, [["participant_id", participant], ["worker_id", worker]]);
+  await listOwnedSharedMileageRoutes({ db, participant: { id: participant }, worker: { id: worker } });
+  assert.deepEqual(tables, ["mileage_worker_saved_routes", "mileage_saved_routes"]);
+  assert.deepEqual(filters, [["participant_id", participant], ["worker_id", worker],
+    ["participant_id", participant], ["created_by_worker_id", worker]]);
 });
 
 test("standalone submit requires a date, independent goal validation and attestation; no fake note is created", async () => {
@@ -41,13 +45,13 @@ test("standalone submit requires a date, independent goal validation and attesta
     const chain = { select: () => chain, eq: (...pair) => { filters.push(pair); return chain; }, order: () => chain, maybeSingle: async () => ({
       data: name === "mileage_participants" ? { enabled: true } : { worker_id: worker },
     }), then: resolve => {
-      if (name === "mileage_worker_saved_routes") return resolve({ data: [] });
+      if (["mileage_worker_saved_routes", "mileage_saved_routes"].includes(name)) return resolve({ data: [] });
       assert.equal(name, "participant_goals");
       return resolve({ data: goalRows.filter(row => filters.every(([key, value]) => row[key] === value))
         .map(({ id, goal_label }) => ({ id, goal_label })) });
     } };
     return chain;
-  }, rpc: async (...args) => { writes.push(args); return { data: true }; } }, user: { id: workerLogin },
+  }, rpc: async (...args) => { writes.push(args); return { data: args[0] === "dreamnote_worker_shared_mileage_route" ? "saved" : true }; } }, user: { id: workerLogin },
   participant: { id: participant, workspace_id: workspace }, worker: { id: worker } };
   globalThis.testMileageWorkerAccess = () => canOpen ? globalThis.testMileageWorkerCtx : { response: Response.json({}, { status: 403 }) };
   const source = (await readFile(new URL("../app/api/mileage/worker-tools/route.js", import.meta.url), "utf8"))
@@ -88,6 +92,17 @@ test("standalone submit requires a date, independent goal validation and attesta
     assert.equal(args.p_trips[0].miles, 5);
     assert.equal(args.p_trips[0].purpose, "Grocery shopping");
     assert.ok(!("p_note_id" in args));
+    writes = [];
+    assert.equal((await post({ action: "save-route", ...draft })).status, 409, "stale clients must never accidentally publish");
+    assert.equal((await post({ action: "share-route", routeId: route.id })).status, 400);
+    assert.equal(writes.length, 0);
+    assert.equal((await post({ action: "save-route", ...draft, shareWithTeam: true })).status, 200);
+    assert.equal(writes.length, 1);
+    const [[shareAction, shareArgs]] = writes;
+    assert.equal(shareAction, "dreamnote_worker_shared_mileage_route");
+    assert.equal(shareArgs.p_action, "save");
+    assert.equal(shareArgs.p_worker_id, worker);
+    assert.equal(shareArgs.p_participant_id, participant);
   } finally {
     if (original === undefined) delete process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED;
     else process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED = original;
@@ -111,6 +126,10 @@ test("standalone mileage migration enforces enrollment, immutable claims and CLE
       create table mileage_pilot_participants (participant_id uuid);
       create table mileage_participants (participant_id uuid, enabled boolean, first_name text, last_name text, ppl_id text);
       create table mileage_workers (workspace_id uuid, worker_id uuid, first_name text, last_name text, ppl_id text);
+      create table mileage_saved_routes (id uuid primary key default gen_random_uuid(), participant_id uuid,
+        origin text not null, destination text not null, origin_key text not null, destination_key text not null,
+        label text not null default '', distance text not null, unique(participant_id,origin_key,destination_key));
+      alter table mileage_saved_routes enable row level security;
       create table mileage_logs (note_id uuid, participant_id uuid, service_date date, worker_identity jsonb,
         trips jsonb, cle_signed_at timestamptz, delivery_status text, cle_signed_by uuid);
       create table mileage_cle_logs (id uuid, participant_id uuid, service_date date, claimant_name text, trips jsonb,
@@ -127,6 +146,7 @@ test("standalone mileage migration enforces enrollment, immutable claims and CLE
       insert into support_coordinator_participants values ('${other}', '${participant}');
       grant select, update on all tables in schema public to service_role;
       grant insert on mileage_cle_logs to service_role;
+      grant insert, delete on mileage_saved_routes to service_role;
       revoke update on mileage_pilot_participants from service_role;
       insert into participants values ('${participant}', true, '${workspace}', '${cle}');
       insert into participant_goals values ('${goal}', '${participant}', true);
@@ -181,5 +201,39 @@ test("standalone mileage migration enforces enrollment, immutable claims and CLE
     assert.deepEqual((await db.query("select source, delivery_status from mileage_signed_history")).rows,
       [{ source: "worker-standalone", delivery_status: "not_sent" }]);
     await assert.rejects(db.query("update mileage_worker_claims set worker_signature = 'changed'"), /permission denied/);
+    await db.exec("reset role");
+    const legacy = parsePersonalMileageRoute(route).route;
+    await db.query(`insert into mileage_worker_saved_routes(id,participant_id,worker_id,origin,destination,origin_key,destination_key,label,distance)
+      values($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [route.id, participant, worker, legacy.origin, legacy.destination,
+      legacy.origin_key, legacy.destination_key, legacy.label, legacy.distance]);
+    await db.exec(await readFile(new URL("../outputs/DreamNote-Shared-Worker-Mileage-Routes.sql", import.meta.url), "utf8"));
+    assert.equal((await db.query("select id from mileage_saved_routes")).rows.length, 0, "migration does not publish existing routes");
+    const changeShared = async (action, { who = worker, login = workerLogin, pid = participant, routeId = route.id, values = legacy } = {}) => (await db.query(
+      "select dreamnote_worker_shared_mileage_route($1,$2,$3,$4,$5,$6) as result",
+      [pid, who, login, action, routeId, values ? JSON.stringify(values) : null],
+    )).rows[0].result;
+    const secondWorker = id(15), secondLogin = id(16);
+    await db.query("insert into workers values ($1,$2,true)", [secondWorker, secondLogin]);
+    await db.query("insert into worker_participants values ($1,$2)", [participant, secondWorker]);
+    await db.query("insert into mileage_workers values ($1,$2,'Another','Worker','W-2')", [workspace, secondWorker]);
+    await db.exec("set role authenticated");
+    await assert.rejects(changeShared("share"), /permission denied/);
+    await db.exec("reset role; set role service_role");
+    assert.equal(await changeShared("share", { who: secondWorker, login: secondLogin }), "missing");
+    assert.equal(await changeShared("share", { pid: other }), "not_allowed");
+    assert.equal(await changeShared("share"), "shared");
+    assert.equal((await db.query("select id from mileage_worker_saved_routes")).rows.length, 0);
+    assert.deepEqual((await db.query("select participant_id,created_by_worker_id,distance from mileage_saved_routes")).rows,
+      [{ participant_id: participant, created_by_worker_id: worker, distance: legacy.distance }]);
+    assert.equal(await changeShared("save", { who: secondWorker, login: secondLogin }), "missing");
+    assert.equal(await changeShared("remove", { who: secondWorker, login: secondLogin }), "missing");
+    await assert.rejects(changeShared("save", { routeId: null }), /duplicate key/);
+    const reversed = parsePersonalMileageRoute({ origin: legacy.destination, destination: legacy.origin, distance: "6" }).route;
+    assert.equal(await changeShared("save", { who: secondWorker, login: secondLogin, routeId: null, values: reversed }), "saved");
+    assert.equal(await changeShared("remove"), "removed");
+    await db.exec("reset role");
+    await db.query("delete from worker_participants where worker_id=$1", [secondWorker]);
+    await db.exec("set role service_role");
+    assert.equal(await changeShared("save", { who: secondWorker, login: secondLogin, routeId: null }), "not_allowed");
   } finally { await db.close(); }
 });
