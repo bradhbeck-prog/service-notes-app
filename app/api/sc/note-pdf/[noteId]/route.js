@@ -41,7 +41,7 @@ export async function GET(request, { params }) {
   const authorization = request.headers.get("authorization") || "";
   const accessToken = authorization.startsWith("Bearer ") ? authorization.slice(7) : "";
   if (!accessToken) return responseText("Sign in again before downloading a PDF.", 401);
-  const noteId = String(params?.noteId || "").trim();
+  const noteId = String((await params)?.noteId || "").trim();
   if (!noteId) return responseText("Choose a note before downloading a PDF.", 400);
 
   const admin = createClient(supabaseUrl, serviceRoleKey, { auth: { autoRefreshToken: false, persistSession: false } });
@@ -57,10 +57,10 @@ export async function GET(request, { params }) {
     narrative, goals, goal_details, prompt_levels, status, worker_signature_mode,
     worker_typed_signature, worker_drawn_signature, worker_signature_font,
     workers(name),
-    participants(id, name, workspace_id, participant_goals(id, goal_label, category_name, sort_order, participant_service_id)),
+    participants(id, name, workspace_id, active, participant_goals(id, goal_label, category_name, sort_order, participant_service_id)),
     service_note_goals(prompt_level, participant_goals(id, goal_label, category_name, sort_order, participant_service_id))
   `).eq("id", noteId).eq("status", "submitted").maybeSingle();
-  if (noteError || !note || note.participants?.workspace_id !== coordinator.workspace_id) {
+  if (noteError || !note || !note.participants?.active || note.participants.workspace_id !== coordinator.workspace_id) {
     return responseText("Submitted service note not found.", 404);
   }
 

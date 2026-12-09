@@ -8,6 +8,7 @@ import GoalCategoryOrderButtons from "../components/GoalCategoryOrderButtons";
 import { MileageAdmin } from "../components/Mileage";
 
 const C = { ink: "var(--dn-text)", muted: "var(--dn-muted)", teal: "var(--dn-primary)", blue: "var(--dn-blue)", pink: "var(--dn-pink)", yellow: "var(--dn-yellow)", pale: "var(--dn-form)", border: "var(--dn-border)" };
+const emptyCoordinator = { id: "", name: "", email: "", assignmentRole: "coordinator", canViewMileage: false };
 const SERVICE_CATALOG = [
   { name: "In-Home and Community Supports", code: "W7060" },
   { name: "In-Home and Community Supports Enhanced", code: "W7061" },
@@ -97,7 +98,7 @@ export default function AdminDashboard() {
   const [outcomeDraft, setOutcomeDraft] = useState({ phrase: "", statement: "", actionPlan: "" });
   const [supportCoordinators, setSupportCoordinators] = useState([]);
   const [coordinatorAssignments, setCoordinatorAssignments] = useState([]);
-  const [coordinatorForm, setCoordinatorForm] = useState({ id: "", name: "", email: "" });
+  const [coordinatorForm, setCoordinatorForm] = useState(emptyCoordinator);
   const [savingCoordinator, setSavingCoordinator] = useState(false);
   const [coordinatorSetupLink, setCoordinatorSetupLink] = useState("");
   const [goalDraft, setGoalDraft] = useState({
@@ -167,6 +168,10 @@ export default function AdminDashboard() {
   const assignedWorkers = workers.filter((w) => assignedWorkerIds.includes(w.id));
   const assignedCoordinatorIds = coordinatorAssignments.filter((item) => item.participant_id === selectedId).map((item) => item.support_coordinator_id);
   const assignedCoordinators = supportCoordinators.filter((item) => assignedCoordinatorIds.includes(item.id));
+  const assignmentFor = id => coordinatorAssignments.find(row => row.participant_id === selectedId && row.support_coordinator_id === id);
+  const editingCoordinator = assignedCoordinators.find(item => item.id === coordinatorForm.id);
+  const accessOnly = Boolean(editingCoordinator && editingCoordinator.name === coordinatorForm.name.trim()
+    && normalize(editingCoordinator.email) === normalize(coordinatorForm.email));
   const participantNames = (workerId) => { const ids = assignments.filter((a) => a.worker_id === workerId).map((a) => a.participant_id); return participants.filter((p) => ids.includes(p.id)).map((p) => p.name); };
   const activeParticipantServices = (participant?.participant_services || []).filter((service) => service.active && !HIDDEN_LEGACY_SERVICES.has(normalize(service.service_name)));
   const hasActiveLegacyService = (participant?.participant_services || []).some((service) => service.active && HIDDEN_LEGACY_SERVICES.has(normalize(service.service_name)));
@@ -429,11 +434,18 @@ export default function AdminDashboard() {
   async function assignCoordinator(event) {
     event.preventDefault(); setSavingCoordinator(true); setCoordinatorSetupLink(""); setMessage("");
     try {
-      const result = await callCoordinator({ action: "assign", coordinatorId: coordinatorForm.id || null, name: coordinatorForm.name, email: coordinatorForm.email });
+      const { id, ...values } = coordinatorForm;
+      const result = await callCoordinator({ action: accessOnly ? "update_access" : "assign", coordinatorId: id || null, ...values });
       setMessage(result.warning ? `${result.message} (${result.warning})` : result.message);
-      setCoordinatorSetupLink(result.setupLink || ""); setCoordinatorForm({ id: "", name: "", email: "" }); await loadData();
+      setCoordinatorSetupLink(result.setupLink || ""); setCoordinatorForm(emptyCoordinator); await loadData();
     } catch (error) { setMessage(error.message); }
     finally { setSavingCoordinator(false); }
+  }
+  function chooseCoordinator(coordinator) {
+    const prior = coordinator ? assignmentFor(coordinator.id) : null;
+    setCoordinatorForm(coordinator ? { id: coordinator.id, name: coordinator.name, email: coordinator.email,
+      assignmentRole: prior?.assignment_role || "coordinator", canViewMileage: prior?.can_view_mileage === true } : emptyCoordinator);
+    setCoordinatorSetupLink("");
   }
   async function coordinatorAction(action, coordinator) {
     setSavingCoordinator(true); setCoordinatorSetupLink(""); setMessage("");
@@ -531,7 +543,7 @@ export default function AdminDashboard() {
     </nav>
 
     {tab === "participants" && <section className="admin-grid">
-      <aside style={{ ...card, padding: 16 }}><h2 style={{ marginTop: 0 }}>Participants</h2><input aria-label="Search participants" value={participantSearch} onChange={(e) => setParticipantSearch(e.target.value)} placeholder="Search participants" style={input} /><div className="dn-participant-list" style={{ marginTop: 12, maxHeight: 570, overflowY: "auto", display: "grid", gap: 7 }}>{filteredParticipants.map((p) => <button key={p.id} aria-pressed={p.id === selectedId} onClick={() => { setSelectedId(p.id); clearGoalDraft(); }} style={{ textAlign: "left", padding: 12, borderRadius: 8, cursor: "pointer", fontWeight: 700, border: `1px solid ${p.id === selectedId ? C.teal : C.border}`, color: C.ink, background: p.id === selectedId ? C.pale : "var(--dn-legacy-panel, white)" }}>{p.name}</button>)}{!filteredParticipants.length && <p style={{ color: C.muted }}>No participants found.</p>}</div></aside>
+      <aside style={{ ...card, padding: 16 }}><h2 style={{ marginTop: 0 }}>Participants</h2><input aria-label="Search participants" value={participantSearch} onChange={(e) => setParticipantSearch(e.target.value)} placeholder="Search participants" style={input} /><div className="dn-participant-list" style={{ marginTop: 12, maxHeight: 570, overflowY: "auto", display: "grid", gap: 7 }}>{filteredParticipants.map((p) => <button key={p.id} aria-pressed={p.id === selectedId} onClick={() => { setSelectedId(p.id); clearGoalDraft(); chooseCoordinator(null); }} style={{ textAlign: "left", padding: 12, borderRadius: 8, cursor: "pointer", fontWeight: 700, border: `1px solid ${p.id === selectedId ? C.teal : C.border}`, color: C.ink, background: p.id === selectedId ? C.pale : "var(--dn-legacy-panel, white)" }}>{p.name}</button>)}{!filteredParticipants.length && <p style={{ color: C.muted }}>No participants found.</p>}</div></aside>
       <div>{loading ? <p>Loading participant…</p> : participant ? <>
         <section style={card}><div className="dn-participant-heading"><h2 style={{ fontSize: 30, margin: "0 0 4px" }}>{participant.name}</h2>
           <CleAccountDetails key={participant.id} participant={participant} saveName={async (cleName, clePplId) => {
@@ -619,17 +631,18 @@ export default function AdminDashboard() {
         </details>
         <details style={{ ...card, marginTop: 18 }}>
           <summary style={summaryStyle}>Support Coordinator Access</summary>
-          <p style={{ color: C.muted }}>Support Coordinators can view and download submitted notes. They cannot see drafts or change participant settings.</p>
-          {assignedCoordinators.map((coordinator) => <article key={coordinator.id} style={{ padding: "12px 0", borderBottom: `1px solid ${C.border}` }}><strong>{coordinator.name}</strong><div style={{ color: C.muted }}>{coordinator.email}</div><div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}>{coordinator.auth_user_id && <button disabled={savingCoordinator} onClick={() => coordinatorAction("send_help", coordinator)} style={secondary}>Send Password Help</button>}<button disabled={savingCoordinator} onClick={() => window.confirm(`Remove ${coordinator.name}'s access to ${participant.name}?`) && coordinatorAction("remove_access", coordinator)} style={{ ...secondary, color: "var(--dn-error, #9b2c2c)" }}>Remove Access</button></div></article>)}
+          <p style={{ color: C.muted }}>Assign a coordinator or a supervisor to this participant. Both can download submitted notes. Signed mileage logs are a separate permission. They cannot see drafts or change participant settings.</p>
+          {assignedCoordinators.map((coordinator) => <article key={coordinator.id} style={{ padding: "12px 0", borderBottom: `1px solid ${C.border}` }}><strong>{coordinator.name}</strong><div style={{ color: C.muted }}>{coordinator.email}</div><div style={{ color: C.muted }}>{assignmentFor(coordinator.id)?.assignment_role === "supervisor" ? "Supervisor" : "Coordinator"}{assignmentFor(coordinator.id)?.can_view_mileage ? " · Signed mileage access" : ""}</div><div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 8 }}><button type="button" disabled={savingCoordinator} onClick={() => chooseCoordinator(coordinator)} style={secondary}>Edit Access</button>{coordinator.auth_user_id && <button disabled={savingCoordinator} onClick={() => coordinatorAction("send_help", coordinator)} style={secondary}>Send Password Help</button>}<button disabled={savingCoordinator} onClick={() => window.confirm(`Remove ${coordinator.name}'s access to ${participant.name}?`) && coordinatorAction("remove_access", coordinator)} style={{ ...secondary, color: "var(--dn-error, #9b2c2c)" }}>Remove Access</button></div></article>)}
           {!assignedCoordinators.length && <p style={{ color: C.muted }}>No Support Coordinator has access yet.</p>}
-          {assignedCoordinators.map(coordinator => <button key={`edit-${coordinator.id}`} type="button" style={{ ...secondary, margin: "8px 8px 0 0" }} onClick={() => { setCoordinatorForm({ id: coordinator.id, name: coordinator.name, email: coordinator.email }); setCoordinatorSetupLink(""); }}>Edit {coordinator.name}'s email / resend setup</button>)}
           <form onSubmit={assignCoordinator} style={{ marginTop: 15, padding: 15, borderRadius: 10, background: C.pale }}>
-            <h3 style={{ marginTop: 0 }}>Assign a Support Coordinator</h3>
+            <h3 style={{ marginTop: 0 }}>{editingCoordinator ? "Edit Coordinator Access" : "Assign a Coordinator or Supervisor"}</h3>
             {coordinatorForm.id && <p>Editing this existing coordinator preserves their participant assignments. Changing their email updates their login access for all assigned participants.</p>}
-            {supportCoordinators.length > 0 && <Field label="Use an existing coordinator (optional)"><select value={coordinatorForm.id} onChange={(e) => { const chosen = supportCoordinators.find((item) => item.id === e.target.value); setCoordinatorForm(chosen ? { id: chosen.id, name: chosen.name, email: chosen.email } : { id: "", name: "", email: "" }); }} style={input}><option value="">Enter a new coordinator below</option>{supportCoordinators.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.email}</option>)}</select></Field>}
+            {supportCoordinators.length > 0 && <Field label="Use an existing account (optional)"><select value={coordinatorForm.id} onChange={(e) => chooseCoordinator(supportCoordinators.find((item) => item.id === e.target.value))} style={input}><option value="">Enter a new account below</option>{supportCoordinators.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.email}</option>)}</select></Field>}
             <Field label="Name"><input value={coordinatorForm.name} onChange={(e) => setCoordinatorForm({ ...coordinatorForm, name: e.target.value })} style={input} /></Field>
             <Field label="Email"><input type="email" value={coordinatorForm.email} onChange={(e) => setCoordinatorForm({ ...coordinatorForm, email: e.target.value })} style={input} /></Field>
-            <button disabled={savingCoordinator || !coordinatorForm.name.trim() || !coordinatorForm.email.trim()} style={button}>{savingCoordinator ? "Preparing access…" : "Assign & Send Setup Link"}</button>
+            <Field label="Role for this participant"><select value={coordinatorForm.assignmentRole} onChange={(e) => setCoordinatorForm({ ...coordinatorForm, assignmentRole: e.target.value })} style={input}><option value="coordinator">Support Coordinator</option><option value="supervisor">Support Coordinator Supervisor</option></select></Field>
+            <label style={checkLabel}><input type="checkbox" checked={coordinatorForm.canViewMileage} onChange={(e) => setCoordinatorForm({ ...coordinatorForm, canViewMileage: e.target.checked })} /> Allow access to signed mileage PDFs for this participant</label>
+            <button disabled={savingCoordinator || !coordinatorForm.name.trim() || !coordinatorForm.email.trim()} style={button}>{savingCoordinator ? "Saving access…" : accessOnly ? "Save Access" : "Assign & Send Setup Link"}</button>
             {coordinatorSetupLink && <div style={{ marginTop: 14 }}><strong>Backup link</strong><textarea readOnly value={coordinatorSetupLink} rows={3} style={{ ...input, marginTop: 6 }} /><button type="button" onClick={() => navigator.clipboard.writeText(coordinatorSetupLink)} style={{ ...secondary, marginTop: 7 }}>Copy Link</button></div>}
           </form>
         </details>

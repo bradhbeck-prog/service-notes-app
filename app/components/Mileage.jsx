@@ -336,6 +336,7 @@ export function MileageAdmin({ participantId, participantName, workers }) {
   const [routeDraft, setRouteDraft] = useState(blankRoute), [savedRoutes, setSavedRoutes] = useState([]);
   const [participantSaved, setParticipantSaved] = useState(false), [workerMileageOn, setWorkerMileageOn] = useState(false);
   const [enrolled, setEnrolled] = useState(false);
+  const [autoDelivery, setAutoDelivery] = useState(false), [emailSystemEnabled, setEmailSystemEnabled] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
     mileageRequest("admin", participantId, { signal: controller.signal }).then(result => {
@@ -343,6 +344,8 @@ export function MileageAdmin({ participantId, participantName, workers }) {
         setSetup(result.setup || seedName(participantName)); setSavedRoutes(result.savedRoutes || []); setReady(true); setActive(true);
         setParticipantSaved(Boolean(result.setup)); setWorkerMileageOn(result.setup?.enabled === true);
         setEnrolled(result.enrolled === true);
+        setAutoDelivery(result.setup?.ppl_auto_send === true);
+        setEmailSystemEnabled(result.emailSystemEnabled === true);
       }
     }).catch(error => {
       if (error.status !== 404 && !controller.signal.aborted) { setActive(true); setStatus(error.message); }
@@ -396,6 +399,15 @@ export function MileageAdmin({ participantId, participantName, workers }) {
       setSavedRoutes(refreshed.savedRoutes);
     } catch (error) { setStatus(error.message); } finally { setBusy(false); }
   }
+  async function toggleAutoDelivery() {
+    const enabled = !autoDelivery;
+    if (enabled && !window.confirm(`Enable automatic PPL email for ${participantName}? After final signature, new mileage PDFs will go to PPL with the CLE copied. Use only for real claims, not test participants.`)) return;
+    setBusy(true); setStatus("");
+    try {
+      const result = await mileageRequest("admin", participantId, { body: { action: "admin-auto-delivery", enabled } });
+      setAutoDelivery(result.enabled); setStatus(result.message);
+    } catch (error) { setStatus(error.message); } finally { setBusy(false); }
+  }
   if (!active) return null;
   return <details style={box}>
     <summary><strong>Transportation mileage setup</strong></summary>
@@ -409,6 +421,11 @@ export function MileageAdmin({ participantId, participantName, workers }) {
         Enroll for CLE mileage only
       </button>}
     </div>
+    {enrolled && participantSaved && <div style={box}>
+      <label><input type="checkbox" checked={autoDelivery} disabled={busy} onChange={toggleAutoDelivery} /> Automatically email newly signed logs to PPL</label>
+      <p>Applies only to this participant. Existing signed logs won’t be emailed. Leave off for test participants.</p>
+      {!emailSystemEnabled && <p>Automatic email is currently off for the whole app.</p>}
+    </div>}
     {!participantSaved && <p>Save the participant’s mileage details first.</p>}
     <form onSubmit={e => save(e, false)}>
       <fieldset disabled={busy || !ready} style={box}><legend>Participant</legend>
@@ -464,7 +481,7 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
   const [attested, setAttested] = useState(false), [signed, setSigned] = useState(false);
   const name = nameOverride ?? cleSigningName ?? "";
   const standalone = log.source === "worker-standalone";
-  const canEmail = emailEnabled && !standalone;
+  const canEmail = emailEnabled === true;
   async function download(mileage) {
     await run(async () => {
       if (mileage) return downloadMileageLog(participantId, log.note_id, log.source);
@@ -489,13 +506,12 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
     {log.cle_signed_at ? <div style={actions}>
       <button type="button" disabled={busy} onClick={() => download(true)}>Download signed mileage log</button>
       {canEmail && log.delivery_status === "sending" && <button type="button" disabled={busy}
-        onClick={() => run(() => mileageRequest("cle", participantId, { body: { action: "retry", noteId: log.note_id } }))}>Retry PPL email</button>}
+        onClick={() => run(() => mileageRequest("cle", participantId, { body: { action: "retry", noteId: log.note_id, source: log.source } }))}>Retry PPL email</button>}
       {log.delivery_status === "sending" && <span>Check delivery before sending this log yourself.</span>}
     </div> : open && <form onSubmit={event => {
       event.preventDefault();
       const signature = mileageSignatureImage(pad.current);
       if (!signature) return;
-      if (canEmail && !window.confirm("Sign this mileage log and email it to PPL? Do not also submit it in MyAccount.")) return;
       run(() => mileageRequest("cle", participantId, { body: { action: standalone ? "approve-standalone" : "approve",
         noteId: log.note_id, name, attested, signature, sendToPpl: canEmail === true } }));
     }}>
@@ -512,12 +528,13 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
           canvasProps={{ "aria-label": "Draw CLE signature", style: { display: "block", width: "100%", maxWidth: 500, height: 125, background: "white", touchAction: "none", border: "1px solid #888" } }} />
         <div style={actions}><button type="button" onClick={() => { pad.current.clear(); setSigned(false); }}>Clear signature</button>
           <button type="submit" disabled={!attested || !signed || !name.trim()}>{canEmail ? "Sign & email to PPL" : "Approve and sign"}</button></div>
+        {canEmail && <p>DreamNote will email the signed PDF to PPL and copy you. Don’t also submit it in MyAccount.</p>}
       </fieldset>
     </form>}
   </details>;
 }
 
-function CleOwnMileage({ participantId, settings, name, busy, onSubmit, onCancel }) {
+function CleOwnMileage({ participantId, settings, name, busy, emailEnabled, onSubmit, onCancel }) {
   const pad = useRef(null);
   const claimId = useRef(null);
   const [date, setDate] = useState(() => easternShiftDefaults().date);
@@ -528,7 +545,7 @@ function CleOwnMileage({ participantId, settings, name, busy, onSubmit, onCancel
     const signature = mileageSignatureImage(pad.current);
     if (!signature) return;
     claimId.current ??= crypto.randomUUID();
-    await onSubmit({ action: "cle-submit", claimId: claimId.current, serviceDate: date, trips, attested, signature });
+    await onSubmit({ action: "cle-submit", claimId: claimId.current, serviceDate: date, trips, attested, signature, sendToPpl: emailEnabled === true });
   }}>
     <fieldset disabled={busy} style={box}>
       <legend>Log my own mileage</legend>
@@ -545,10 +562,11 @@ function CleOwnMileage({ participantId, settings, name, busy, onSubmit, onCancel
         <button type="button" onClick={() => { pad.current.clear(); setSigned(false); }}>Clear signature</button>
       </>}
       <div style={actions}>
-        <button type="submit" disabled={!date || !attested || !signed || !trips.length}>Sign and save mileage log</button>
+        <button type="submit" disabled={!date || !attested || !signed || !trips.length}>{emailEnabled ? "Sign & email to PPL" : "Sign and save mileage log"}</button>
         <button type="button" onClick={onCancel}>Cancel</button>
       </div>
-      <p>Nothing is sent to PPL when you save. Download the signed PDF from Saved mileage logs.</p>
+      <p>{emailEnabled ? "DreamNote will email the signed PDF to PPL and copy you. Don’t also submit it in MyAccount."
+        : "Nothing is sent to PPL when you save. Download the signed PDF from Saved mileage logs."}</p>
     </fieldset>
   </form>;
 }
@@ -613,7 +631,7 @@ export function MileageCle({ participantId, style }) {
     {downloadReady && <button type="button" disabled={busy}
       onClick={() => run(() => downloadMileageLog(participantId, downloadReady.id, downloadReady.source), false)}>Download PDF</button>}
     {data.standalone ? data.standalone.goals.length ? ownOpen
-      ? <CleOwnMileage participantId={participantId} settings={data.standalone} name={data.cleSigningName} busy={busy}
+      ? <CleOwnMileage participantId={participantId} settings={data.standalone} name={data.cleSigningName} busy={busy} emailEnabled={data.emailEnabled}
         onCancel={() => setOwnOpen(false)} onSubmit={async body => {
           if (await run(() => mileageRequest("cle", participantId, { body }))) {
             setOwnOpen(false); if (archive.current) archive.current.open = true;

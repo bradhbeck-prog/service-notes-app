@@ -6,7 +6,7 @@ import { deflateSync, crc32 } from "node:zlib";
 import { applyRememberedDistance, reverseTripDistance, isPastMileageWindow, mileageService, normalizeDraftTrips, validateTrips, wholeMiles } from "../lib/mileage.mjs";
 import { normalizeMileageSignature, validMileageSignature } from "../lib/mileage-signature.mjs";
 import { mileagePdf } from "../lib/mileage-pdf.mjs";
-import { prepareWorkerMileagePdf, verifyMileageDelivery } from "../lib/mileage-delivery-proof.mjs";
+import { prepareCleMileagePdf, prepareWorkerMileagePdf, verifyMileageDelivery } from "../lib/mileage-delivery-proof.mjs";
 
 function signature(blank = false, flip = false, metadata = false) {
   const w = 240, h = 45;
@@ -189,9 +189,8 @@ test("the sender never calls the email provider for a blocked claim, including r
     emails = { send: async (...args) => { sent.push(args); return { data: { id: "fake-mail" } }; } };
   };
   const db = { from(table) {
-    assert.equal(table, "mileage_logs");
     const query = {
-      update: fields => { updates.push(fields); return query; },
+      update: fields => { updates.push({ table, ...fields }); return query; },
       eq: () => query, select: () => query,
       maybeSingle: async () => ({ data: { delivery_started_at: new Date().toISOString() } }),
     };
@@ -217,9 +216,22 @@ test("the sender never calls the email provider for a blocked claim, including r
     assert.equal(sent[0][0].to, "PAODP@pplfirst.com");
     assert.equal(sent[0][0].attachments[0].content, valid.signed_pdf);
     assert.equal(sent[0][1].idempotencyKey, "mileage-ppl/" + valid.note_id);
+    const standalone = { ...complete, source: "worker-standalone" };
+    const goodStandalone = { ...standalone, ...await prepareWorkerMileagePdf(standalone) };
+    assert.match((await deliverMileage(db, goodStandalone)).message, /accepted for delivery/i);
+    assert.equal(updates.at(-1).table, "mileage_worker_claims");
+    const cle = { ...complete, source: "cle", claimant_ppl_id: "PA-CLE1", worker_signature: null, worker_identity: null };
+    const goodCle = { ...cle, ...await prepareCleMileagePdf(cle) };
+    assert.equal(await verifyMileageDelivery(goodCle), null);
+    assert.match(await verifyMileageDelivery({ ...goodCle, claimant_ppl_id: "PA-OTHER" }), /does not match/);
+    assert.match((await deliverMileage(db, { ...goodCle, cle_signature: "" })).message, /not emailed/i);
+    assert.equal(sent.length, 2);
+    assert.match((await deliverMileage(db, goodCle)).message, /accepted for delivery/i);
+    assert.equal(updates.at(-1).table, "mileage_cle_logs");
+    assert.equal(sent[2][1].idempotencyKey, "mileage-ppl/cle/" + complete.note_id);
     process.env.DREAMNOTE_PPL_MILEAGE_EMAIL = "false";
     assert.match((await deliverMileage(db, valid)).message, /automatic PPL email is off/i);
-    assert.equal(sent.length, 1);
+    assert.equal(sent.length, 3);
   } finally {
     delete globalThis.testMileageMailer;
     for (const [key, value] of Object.entries(flags)) {
@@ -237,14 +249,19 @@ test("the approval route keeps incomplete logs unsigned and requires explicit em
     ].join("\n"))
     .replace(/^import .*mileage-email\.js";$/m, [
       "const mileagePplEmailEnabled = () => true;",
+      "const normalizeMileageDeliveryRecord = (log, source) => ({ ...log, source, note_id: log.note_id || log.id });",
       "const deliverMileage = async (...args) => { globalThis.testMileageApproval.deliveries.push(args); return { message: 'mock delivery' }; };",
     ].join("\n"))
     .replace(/from "\.\.\/\.\.\/\.\.\/lib\/([^"]+\.mjs)"/g,
       (_, path) => "from " + JSON.stringify(new URL("../lib/" + path, import.meta.url).href));
   const { POST } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
-  function setRecord(log) {
+  function setRecord(log, enabled = true) {
     const writes = [], deliveries = [];
     const db = { from(table) {
+      if (table === "mileage_participants") {
+        const preference = { select: () => preference, eq: () => preference, maybeSingle: async () => ({ data: { ppl_auto_send: enabled } }) };
+        return preference;
+      }
       assert.equal(table, "mileage_logs");
       const query = { eq: () => query, select: () => query, is: () => query,
         update: write => { writes.push(write); return query; },
@@ -252,7 +269,7 @@ test("the approval route keeps incomplete logs unsigned and requires explicit em
       };
       return query;
     } };
-    globalThis.testMileageApproval = { writes, deliveries, ctx: { db,
+    globalThis.testMileageApproval = { writes, deliveries, ctx: { db, participant: { id: complete.participant_id },
       user: { id: complete.cle_signed_by, email: complete.cle_delivery_email, email_confirmed_at: "verified" },
     } };
     return globalThis.testMileageApproval;
@@ -271,7 +288,7 @@ test("the approval route keeps incomplete logs unsigned and requires explicit em
     assert.match(issue.error, /destination.*Nothing was signed or sent/i);
     assert.equal(events.writes.length, 0);
     assert.equal(events.deliveries.length, 0);
-    events = setRecord(pending);
+    events = setRecord(pending, false);
     const manual = await post(undefined);
     assert.equal(manual.status, 200);
     const saved = await manual.json();
@@ -280,6 +297,7 @@ test("the approval route keeps incomplete logs unsigned and requires explicit em
     assert.match(events.writes[0].signed_pdf_seal, /^[a-f0-9]{64}$/);
     assert.equal(events.deliveries.length, 0);
     events = setRecord(pending);
+    assert.equal((await post(undefined)).status, 409, "an old screen cannot sign and email without showing this step");
     assert.equal((await post(true)).status, 200);
     assert.equal(events.deliveries.length, 1);
   } finally {
@@ -287,22 +305,28 @@ test("the approval route keeps incomplete logs unsigned and requires explicit em
   }
 });
 
-test("standalone worker mileage produces a completed two-signature PDF and never calls the PPL mailer", async () => {
+test("standalone worker mileage needs both signatures and preserves the signed PDF for email", async () => {
   const source = (await readFile(new URL("../app/api/mileage/route.js", import.meta.url), "utf8"))
     .replace(/^import .*mileage-access\.js";$/m, [
       "const mileageAccess = async (_request, id, role) => globalThis.testStandaloneMileageAccess(id, role);",
       "const json = (body, status) => Response.json(body, { status });",
     ].join("\n"))
     .replace(/^import .*mileage-email\.js";$/m,
-      'const mileagePplEmailEnabled = () => true; const deliverMileage = () => { throw new Error("must not email"); };')
+      'const mileagePplEmailEnabled = () => true; const normalizeMileageDeliveryRecord = (log, source) => ({ ...log, source, note_id: log.id }); const deliverMileage = async (_db, log) => globalThis.testStandaloneSend(log);')
     .replace(/from "\.\.\/\.\.\/\.\.\/lib\/([^"]+\.mjs)"/g,
       (_, path) => "from " + JSON.stringify(new URL("../lib/" + path, import.meta.url).href));
   const { POST } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
   const prior = process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED;
   const { note_id: id, ...rest } = complete;
   let log = { ...rest, id, cle_signed_at: null };
-  const writes = [];
+  const writes = [], deliveries = [];
+  globalThis.testStandaloneSend = async log => { deliveries.push(log); return { message: "mock email" }; };
+  let enabled = false;
   const db = { from(table) {
+    if (table === "mileage_participants") {
+      const preference = { select: () => preference, eq: () => preference, maybeSingle: async () => ({ data: { ppl_auto_send: enabled } }) };
+      return preference;
+    }
     assert.equal(table, "mileage_worker_claims");
     const chain = { select: () => chain, eq: (key, value) => {
       assert.equal(value, key === "id" ? id : complete.participant_id);
@@ -312,7 +336,8 @@ test("standalone worker mileage produces a completed two-signature PDF and never
   }, rpc: async (...args) => { writes.push(args); return { data: true }; } };
   globalThis.testStandaloneMileageAccess = (p, role) => {
     assert.equal(role, "cle");
-    return p === complete.participant_id ? { db, participant: { id: p }, user: { id: complete.cle_signed_by } }
+    return p === complete.participant_id ? { db, participant: { id: p }, user: { id: complete.cle_signed_by,
+      email: complete.cle_delivery_email, email_confirmed_at: "verified" } }
       : { response: Response.json({}, { status: 403 }) };
   };
   const post = p => POST(new Request("https://test.invalid/api/mileage", { method: "POST", body: JSON.stringify({
@@ -322,6 +347,8 @@ test("standalone worker mileage produces a completed two-signature PDF and never
   try {
     process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED = "true";
     assert.equal((await post(uid(39))).status, 403);
+    assert.equal((await post(complete.participant_id)).status, 409);
+    enabled = true;
     log = { ...log, worker_signature: "" };
     assert.equal((await post(complete.participant_id)).status, 422);
     assert.equal(writes.length, 0);
@@ -330,15 +357,19 @@ test("standalone worker mileage produces a completed two-signature PDF and never
     assert.equal(saved.status, 200);
     assert.deepEqual((await saved.json()).download, { id, source: "worker-standalone" });
     const [[name, args]] = writes;
-    assert.equal(name, "dreamnote_approve_worker_mileage_claim");
+    assert.equal(name, "dreamnote_approve_worker_mileage_for_delivery");
     assert.equal(args.p_id, id);
     assert.match(args.p_seal, /^[0-9a-f]{64}$/);
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0].signed_pdf, args.p_pdf);
+    assert.equal(await verifyMileageDelivery(deliveries[0]), null);
     const pdf = await PDFDocument.load(Buffer.from(args.p_pdf, "base64"));
     assert.equal(pdf.getPageCount(), 3);
     const { XObject } = pdf.getPages()[2].node.normalizedEntries();
     assert.equal(XObject.entries().filter(([, ref]) => pdf.context.lookup(ref)?.dict?.get(PDFName.of("Subtype")) === PDFName.of("Image")).length, 2);
   } finally {
     delete globalThis.testStandaloneMileageAccess;
+    delete globalThis.testStandaloneSend;
     if (prior === undefined) delete process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED;
     else process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED = prior;
   }

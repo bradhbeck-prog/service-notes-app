@@ -26,9 +26,10 @@ export async function GET(request) {
     .select("id, name, email, workspace_id, active").eq("auth_user_id", user.id).eq("active", true).maybeSingle();
   if (coordinatorError || !coordinator) return json({ error: "No active Support Coordinator profile is linked to this login." }, 403);
   const { data: assignmentRows, error: assignmentError } = await admin.from("support_coordinator_participants")
-    .select("participant_id").eq("support_coordinator_id", coordinator.id);
+    .select("participant_id, assignment_role, can_view_mileage").eq("support_coordinator_id", coordinator.id);
   if (assignmentError) return json({ error: assignmentError.message }, 500);
-  const participantIds = (assignmentRows || []).map((row) => row.participant_id);
+  const assignments = new Map((assignmentRows || []).map(row => [row.participant_id, row]));
+  const participantIds = [...assignments.keys()];
   if (!participantIds.length) return json({ coordinator, participants: [], notes: [] });
   const { data: participants, error: participantError } = await admin.from("participants")
     .select("id, name, active").in("id", participantIds).eq("workspace_id", coordinator.workspace_id).eq("active", true).order("name");
@@ -43,7 +44,8 @@ export async function GET(request) {
   if (notesError) return json({ error: notesError.message }, 500);
   return json({
     coordinator,
-    participants: participants || [],
+    participants: (participants || []).map(p => ({ ...p, assignmentRole: assignments.get(p.id)?.assignment_role,
+      canViewMileage: assignments.get(p.id)?.can_view_mileage === true })),
     notes: (notes || []).map((note) => ({ ...note, title: `${formatShortDate(note.shift_date)} · ${note.service || "Service"} · ${note.workers?.name || "Worker"}` })),
   });
 }

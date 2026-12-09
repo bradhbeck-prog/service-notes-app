@@ -114,8 +114,19 @@ test("standalone mileage migration enforces enrollment, immutable claims and CLE
       create table mileage_logs (note_id uuid, participant_id uuid, service_date date, worker_identity jsonb,
         trips jsonb, cle_signed_at timestamptz, delivery_status text, cle_signed_by uuid);
       create table mileage_cle_logs (id uuid, participant_id uuid, service_date date, claimant_name text, trips jsonb,
-        cle_signed_at timestamptz, cle_signed_by uuid);
+        cle_signed_at timestamptz, cle_signed_by uuid, signed_pdf text);
+      create function dreamnote_create_cle_mileage(uuid,uuid,uuid,date,text,text,jsonb,jsonb,text,timestamptz,text)
+        returns boolean language plpgsql as $$
+        begin
+          if not exists(select 1 from participants p where p.id=$2 and p.cle_auth_user_id=$3) then return false; end if;
+          if exists(select 1 from mileage_cle_logs where id=$1) then return false; end if;
+          insert into mileage_cle_logs values($1,$2,$4,$5,$8,$10,$3,$11);
+          return true;
+        end $$;
+      create table support_coordinator_participants (support_coordinator_id uuid, participant_id uuid);
+      insert into support_coordinator_participants values ('${other}', '${participant}');
       grant select, update on all tables in schema public to service_role;
+      grant insert on mileage_cle_logs to service_role;
       revoke update on mileage_pilot_participants from service_role;
       insert into participants values ('${participant}', true, '${workspace}', '${cle}');
       insert into participant_goals values ('${goal}', '${participant}', true);
@@ -126,6 +137,11 @@ test("standalone mileage migration enforces enrollment, immutable claims and CLE
       insert into mileage_workers values ('${workspace}', '${worker}', 'Fiction', 'Worker', 'W-1');
     `);
     await db.exec(await readFile(new URL("../outputs/DreamNote-Worker-Mileage-Tools.sql", import.meta.url), "utf8"));
+    await db.exec(await readFile(new URL("../outputs/DreamNote-Automatic-Mileage-Delivery.sql", import.meta.url), "utf8"));
+    await db.exec(await readFile(new URL("../outputs/DreamNote-Coordinator-Supervisors.sql", import.meta.url), "utf8"));
+    assert.deepEqual((await db.query("select ppl_auto_send from mileage_participants")).rows, [{ ppl_auto_send: false }]);
+    assert.deepEqual((await db.query("select assignment_role, can_view_mileage from support_coordinator_participants")).rows,
+      [{ assignment_role: "coordinator", can_view_mileage: false }]);
     const goalMigration = await readFile(new URL("../outputs/DreamNote-Worker-Mileage-Goal-Visibility.sql", import.meta.url), "utf8");
     await db.exec(goalMigration);
     const loadGoalVisibility = async goalId => (await db.query(
@@ -142,8 +158,8 @@ test("standalone mileage migration enforces enrollment, immutable claims and CLE
       [claim, which, worker, who, date, JSON.stringify([draft]), "fixture", "2026-11-03T18:00:00Z"],
     )).rows[0].made;
     const sign = async (who, which = participant) => (await db.query(
-      "select dreamnote_approve_worker_mileage_claim($1,$2,$3,$4,$5,$6,$7,$8) as signed",
-      [claim, which, who, "Fiction CLE", "fixture", "2026-11-04T18:00:00Z", "fixture-pdf", "a".repeat(64)],
+      "select dreamnote_approve_worker_mileage_for_delivery($1,$2,$3,$4,$5,$6,$7,$8,$9) as signed",
+      [claim, which, who, "Fiction CLE", "fixture", "2026-11-04T18:00:00Z", "fixture-pdf", "a".repeat(64), "test@example.invalid"],
     )).rows[0].signed;
     await db.exec("set role authenticated");
     await assert.rejects(db.query("select * from mileage_worker_claims"), /permission denied/);

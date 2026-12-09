@@ -78,7 +78,7 @@ async function loadDirectory(admin, workspaceId) {
   const coordinatorIds = (coordinators || []).map((item) => item.id);
   const { data: assignments, error: assignmentError } = coordinatorIds.length
     ? await admin.from("support_coordinator_participants")
-        .select("support_coordinator_id, participant_id")
+        .select("support_coordinator_id, participant_id, assignment_role, can_view_mileage")
         .in("support_coordinator_id", coordinatorIds)
     : { data: [], error: null };
   if (assignmentError) throw assignmentError;
@@ -125,11 +125,31 @@ export async function POST(request) {
     return sendCoordinatorHelp(admin, coordinator, new URL(request.url).origin);
   }
 
-  if (action !== "assign") return json({ error: "Unknown Support Coordinator action." }, 400);
+  if (!["assign", "update_access"].includes(action)) return json({ error: "Unknown Support Coordinator action." }, 400);
   if (!participantId) return json({ error: "Choose a participant." }, 400);
+  if (body.assignmentRole !== undefined && !["coordinator", "supervisor"].includes(body.assignmentRole)) {
+    return json({ error: "Choose a coordinator or supervisor role." }, 400);
+  }
+  if (body.canViewMileage !== undefined && typeof body.canViewMileage !== "boolean") {
+    return json({ error: "Choose whether this person may view signed mileage logs." }, 400);
+  }
   const { data: participant } = await admin.from("participants").select("id, name")
     .eq("id", participantId).eq("workspace_id", membership.workspace_id).eq("active", true).maybeSingle();
   if (!participant) return json({ error: "Participant not found in your workspace." }, 404);
+  if (action === "update_access") {
+    if (!coordinatorId || !body.assignmentRole || typeof body.canViewMileage !== "boolean") {
+      return json({ error: "Choose an assigned coordinator and their access settings." }, 400);
+    }
+    const { data: existing } = await admin.from("support_coordinators").select("id").eq("id", coordinatorId)
+      .eq("workspace_id", membership.workspace_id).eq("active", true).maybeSingle();
+    if (!existing) return json({ error: "Coordinator not found in your workspace." }, 404);
+    const { data, error } = await admin.from("support_coordinator_participants")
+      .update({ assignment_role: body.assignmentRole, can_view_mileage: body.canViewMileage })
+      .eq("support_coordinator_id", coordinatorId).eq("participant_id", participant.id)
+      .select("participant_id").maybeSingle();
+    return error || !data ? json({ error: "The participant assignment could not be updated." }, 409)
+      : json({ message: "Coordinator access updated for this participant." });
+  }
 
   const name = String(body.name || "").trim();
   const email = String(body.email || "").trim().toLowerCase();
@@ -182,7 +202,10 @@ export async function POST(request) {
   }
 
   const { error: assignmentError } = await admin.from("support_coordinator_participants")
-    .upsert({ support_coordinator_id: coordinator.id, participant_id: participant.id }, { onConflict: "support_coordinator_id,participant_id" });
+    .upsert({ support_coordinator_id: coordinator.id, participant_id: participant.id,
+      ...(body.assignmentRole === undefined ? {} : { assignment_role: body.assignmentRole }),
+      ...(body.canViewMileage === undefined ? {} : { can_view_mileage: body.canViewMileage }),
+    }, { onConflict: "support_coordinator_id,participant_id", defaultToNull: false });
   if (assignmentError) return json({ error: `Coordinator saved, but access could not be assigned: ${assignmentError.message}` }, 400);
 
   if (coordinator.auth_user_id && (!linkedAuthEmail || linkedAuthEmail === email)) {
