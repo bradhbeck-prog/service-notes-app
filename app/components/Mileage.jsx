@@ -474,6 +474,19 @@ export function MileageAdmin({ participantId, participantName, workers }) {
   </details>;
 }
 
+function SaveMileageWithoutSending({ disabled }) {
+  return <button type="submit" name="mileageDelivery" value="save-only" disabled={disabled}
+    style={{ background: "transparent", border: "1px solid transparent", color: "var(--dn-blue)", font: "inherit",
+      fontSize: ".9em", padding: "8px 10px", minHeight: 44, textDecoration: "underline", cursor: disabled ? "default" : "pointer" }}>
+    Sign and save without sending
+  </button>;
+}
+
+function selectedMileageDelivery(event, emailEnabled) {
+  const choice = event.nativeEvent.submitter?.value;
+  return { sendToPpl: emailEnabled === true && choice === "send", saveWithoutSending: choice === "save-only" };
+}
+
 function MileageApproval({ participantId, log, emailEnabled, cleSigningName, busy, run }) {
   const pad = useRef(null);
   const [open, setOpen] = useState(false);
@@ -513,7 +526,7 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
       const signature = mileageSignatureImage(pad.current);
       if (!signature) return;
       run(() => mileageRequest("cle", participantId, { body: { action: standalone ? "approve-standalone" : "approve",
-        noteId: log.note_id, name, attested, signature, sendToPpl: canEmail === true } }));
+        noteId: log.note_id, name, attested, signature, ...selectedMileageDelivery(event, canEmail) } }));
     }}>
       <fieldset disabled={busy} style={box}>
         <legend>CLE signature</legend>
@@ -527,7 +540,9 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
         <SignatureCanvas ref={pad} penColor="black" clearOnResize={false} onEnd={() => setSigned(!pad.current.isEmpty())}
           canvasProps={{ "aria-label": "Draw CLE signature", style: { display: "block", width: "100%", maxWidth: 500, height: 125, background: "white", touchAction: "none", border: "1px solid #888" } }} />
         <div style={actions}><button type="button" onClick={() => { pad.current.clear(); setSigned(false); }}>Clear signature</button>
-          <button type="submit" disabled={!attested || !signed || !name.trim()}>{canEmail ? "Sign & email to PPL" : "Approve and sign"}</button></div>
+          <button type="submit" name="mileageDelivery" value={canEmail ? "send" : "sign"}
+            disabled={!attested || !signed || !name.trim()}>{canEmail ? "Sign & email to PPL" : "Approve and sign"}</button>
+          {canEmail && <SaveMileageWithoutSending disabled={!attested || !signed || !name.trim()} />}</div>
         {canEmail && <p>DreamNote will email the signed PDF to PPL and copy you. Don’t also submit it in MyAccount.</p>}
       </fieldset>
     </form>}
@@ -545,7 +560,8 @@ function CleOwnMileage({ participantId, settings, name, busy, emailEnabled, onSu
     const signature = mileageSignatureImage(pad.current);
     if (!signature) return;
     claimId.current ??= crypto.randomUUID();
-    await onSubmit({ action: "cle-submit", claimId: claimId.current, serviceDate: date, trips, attested, signature, sendToPpl: emailEnabled === true });
+    await onSubmit({ action: "cle-submit", claimId: claimId.current, serviceDate: date, trips, attested, signature,
+      ...selectedMileageDelivery(event, emailEnabled) });
   }}>
     <fieldset disabled={busy} style={box}>
       <legend>Log my own mileage</legend>
@@ -562,7 +578,9 @@ function CleOwnMileage({ participantId, settings, name, busy, emailEnabled, onSu
         <button type="button" onClick={() => { pad.current.clear(); setSigned(false); }}>Clear signature</button>
       </>}
       <div style={actions}>
-        <button type="submit" disabled={!date || !attested || !signed || !trips.length}>{emailEnabled ? "Sign & email to PPL" : "Sign and save mileage log"}</button>
+        <button type="submit" name="mileageDelivery" value={emailEnabled ? "send" : "sign"}
+          disabled={!date || !attested || !signed || !trips.length}>{emailEnabled ? "Sign & email to PPL" : "Sign and save mileage log"}</button>
+        {emailEnabled && <SaveMileageWithoutSending disabled={!date || !attested || !signed || !trips.length} />}
         <button type="button" onClick={onCancel}>Cancel</button>
       </div>
       <p>{emailEnabled ? "DreamNote will email the signed PDF to PPL and copy you. Don’t also submit it in MyAccount."

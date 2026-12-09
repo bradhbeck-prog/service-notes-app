@@ -274,9 +274,9 @@ test("the approval route keeps incomplete logs unsigned and requires explicit em
     } };
     return globalThis.testMileageApproval;
   }
-  const post = sendToPpl => POST(new Request("https://test.invalid/api/mileage", {
+  const post = (sendToPpl, saveWithoutSending) => POST(new Request("https://test.invalid/api/mileage", {
     method: "POST", body: JSON.stringify({ participantId: complete.participant_id, noteId: complete.note_id, action: "approve",
-      attested: true, name: complete.cle_name, signature: complete.cle_signature, sendToPpl }),
+      attested: true, name: complete.cle_name, signature: complete.cle_signature, sendToPpl, saveWithoutSending }),
   }));
   try {
     const pending = { ...complete, cle_signed_at: null };
@@ -298,6 +298,14 @@ test("the approval route keeps incomplete logs unsigned and requires explicit em
     assert.equal(events.deliveries.length, 0);
     events = setRecord(pending);
     assert.equal((await post(undefined)).status, 409, "an old screen cannot sign and email without showing this step");
+    assert.equal((await post(true, true)).status, 400, "conflicting delivery options fail closed");
+    assert.equal(events.writes.length, 0);
+    const saveOnly = await post(false, true);
+    assert.equal(saveOnly.status, 200);
+    assert.match((await saveOnly.json()).message, /not been emailed/i);
+    assert.equal(events.writes[0].cle_delivery_email, null);
+    assert.equal(events.deliveries.length, 0);
+    events = setRecord(pending);
     assert.equal((await post(true)).status, 200);
     assert.equal(events.deliveries.length, 1);
   } finally {

@@ -25,6 +25,10 @@ const workerClaimSource = "worker-standalone";
 const deliveryOn = setup => mileagePplEmailEnabled() && setup?.ppl_auto_send === true;
 
 async function deliveryIntent({ db, participant, user }, body) {
+  if (body.saveWithoutSending === true) {
+    if (body.sendToPpl === true) return { response: bad("Choose either email to PPL or save without sending.") };
+    return { send: false, email: null };
+  }
   let send = false;
   if (mileagePplEmailEnabled()) {
     const { data, error } = await db.from("mileage_participants").select("ppl_auto_send").eq("participant_id", participant.id).maybeSingle();
