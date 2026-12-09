@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { blocks, ihcs, services } from "./fixtures/continuous-service-blocks.mjs";
 const file = new URL("../app/api/worker/submit-note/route.js", import.meta.url);
 const source = (await readFile(file, "utf8"))
   .replace('import { createClient } from "@supabase/supabase-js";', "const createClient = () => globalThis.overnightTestDb;")
@@ -9,7 +10,8 @@ const source = (await readFile(file, "utf8"))
   .replace('import { normalizeMileageSignature } from "../../../../lib/mileage-signature.mjs";', 'const normalizeMileageSignature = value => value === "mock-drawn-ink" ? value : null;')
   .replace('"../../../../lib/mileage.mjs"', JSON.stringify(new URL("../lib/mileage.mjs", import.meta.url).href))
   .replace('"../../../../lib/mileage-pilot.mjs"', JSON.stringify(new URL("../lib/mileage-pilot.mjs", import.meta.url).href))
-  .replace('"../../../../lib/shift-dates.mjs"', JSON.stringify(new URL("../lib/shift-dates.mjs", import.meta.url).href));
+  .replace('"../../../../lib/shift-dates.mjs"', JSON.stringify(new URL("../lib/shift-dates.mjs", import.meta.url).href))
+  .replace('"../../../../lib/continuous-service-notes.mjs"', JSON.stringify(new URL("../lib/continuous-service-notes.mjs", import.meta.url).href));
 const { POST } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
 process.env.NEXT_PUBLIC_SUPABASE_URL = "https://test.invalid";
 process.env.SUPABASE_SERVICE_ROLE_KEY = "test-only";
@@ -122,4 +124,57 @@ test("mileage rejects a typed signature and overnight trips without saving", asy
     assert.equal((await submit({ ...mileageInput, ...change })).status, 400);
     assert.ok(!calls.some(([kind, method]) => kind === "rpc" || method === "insert"));
   }
+});
+
+const mixedSetup = (enabled = true) => [
+  { data: { id: "worker" } }, { data: { id: "assignment" } },
+  { data: { id: "participant", continuous_notes_enabled: enabled } }, { data: services },
+];
+test("combined note stores the full schedule, deduped goals, and one signed narrative", async () => {
+  globalThis.overnightTestTime = "2026-11-14T20:00:00Z";
+  const goals = [
+    { id: "home", applicable_service_ids: ["ihcs"] },
+    { id: "night", participant_service_id: "companion", requires_detail: true },
+    { id: "shared", applicable_service_ids: ["ihcs", "companion"] },
+  ];
+  const calls = mockDb([...mixedSetup(), { data: [] }, { data: goals }, { data: { id: "note" } }, {}, {},
+    { data: { id: "note" } }]);
+  const response = await submit({ serviceSegments: blocks, shiftDate: "1900-01-01", timeOut: "21:01", location: "home",
+    selectedGoals: ["home", "night", "shared", "shared"], goalDetails: { night: "One verbal reminder." } });
+  assert.equal(response.status, 201);
+  const note = calls.find(([table, method]) => table === "service_notes" && method === "insert")[2];
+  assert.deepEqual(note.service_segments, blocks);
+  assert.deepEqual([note.shift_date, note.time_in, note.shift_end_date, note.time_out, note.service, note.location],
+    ["2026-11-13", "21:00", "2026-11-14", "09:00", ihcs, "community"]);
+  assert.deepEqual(note.goals, ["home", "night", "shared"]);
+  assert.equal(note.narrative, "Fictional note.");
+  assert.equal(calls.find(([table, method]) => table === "service_notes" && method === "update")[2].late_submission_reason, null);
+});
+
+test("submission rejects opt-out, an invalid break, mileage, and unavailable or unanswered goals", async () => {
+  for (const [results, input, status, reason] of [
+    [mixedSetup(false), {}, 403, /not enabled/],
+    [mixedSetup(), { serviceSegments: [blocks[0], { ...blocks[1], startTime: "23:10" }] }, 400, /break/],
+    [mixedSetup(), { mileage: {} }, 400, /standalone mileage/],
+    [[...mixedSetup(), { data: [] }, { data: [{ id: "goal", applicable_service_ids: ["other"] }] }],
+      { selectedGoals: ["goal"] }, 400, /not available/],
+    [[...mixedSetup(), { data: [] }, { data: [{ id: "goal", participant_service_id: "companion", requires_detail: true }] }],
+      { selectedGoals: ["goal"] }, 400, /required response/],
+  ]) {
+    const calls = mockDb(results);
+    const response = await submit({ serviceSegments: blocks, ...input });
+    assert.equal(response.status, status);
+    assert.match((await response.json()).error, reason);
+    assert.ok(!calls.some(([, method]) => ["insert", "update"].includes(method)));
+  }
+});
+
+test("combined notes reject overlaps across midnight and use the final end date for lateness", async () => {
+  globalThis.overnightTestTime = "2026-11-15T05:00:00Z";
+  mockDb([...mixedSetup(), { data: [{ shift_date: "2026-11-14", time_in: "06:00", time_out: "09:00" }] }]);
+  assert.equal((await submit({ serviceSegments: blocks })).status, 409);
+  mockDb([...mixedSetup(), { data: [] }]);
+  const late = await submit({ serviceSegments: blocks });
+  assert.equal(late.status, 422);
+  assert.equal((await late.json()).code, "LATE_SUBMISSION_REASON_REQUIRED");
 });

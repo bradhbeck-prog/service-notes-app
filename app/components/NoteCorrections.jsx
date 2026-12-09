@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { supabase } from "../../lib/supabase";
+import { noteServiceLabel } from "../../lib/continuous-service-notes.mjs";
+import { RecordedServiceTimes } from "./ServiceBlocks";
 
 const box = { padding: 16, margin: "12px 0", border: "1px solid var(--dn-border)", borderRadius: 12, background: "var(--dn-yellow-pale, #fff9dc)" };
 const field = { width: "100%", boxSizing: "border-box", padding: 10, margin: "6px 0 12px", font: "inherit", border: "1px solid #9cabb8", borderRadius: 8 };
@@ -75,10 +77,11 @@ export function WorkerCorrections({ participantId }) {
     {visible.map(row => {
       const note = row.original_note;
       return <details key={row.id} style={{ marginBottom: 12 }}>
-        <summary style={{ cursor: "pointer", fontWeight: 700 }}>{row.participants?.name} · {note.shift_date} · {note.service}</summary>
+        <summary style={{ cursor: "pointer", fontWeight: 700 }}>{row.participants?.name} · {note.shift_date} · {noteServiceLabel(note)}</summary>
         <p>CLE request ({date(row.requested_at)}): {row.request_reason}</p>
         <details><summary>Read original note</summary>
-          <p>{note.workers?.name} · {note.time_in}–{note.shift_end_date && note.shift_end_date !== note.shift_date ? `${note.shift_end_date} ` : ""}{note.time_out} · {note.location}</p>
+          <p>{note.workers?.name}</p>
+          <RecordedServiceTimes note={note} />
           <p>Originally submitted: {date(note.signed_at)}</p>
           {(note.service_note_goals || []).map((goal, index) => <p key={index}>{goal.participant_goals?.category_name} · {goal.participant_goals?.goal_label}{goal.prompt_level ? ` — ${goal.prompt_level}` : ""}</p>)}
           {(note.goal_response_snapshot || []).map(goal => <p key={goal.id}>{goal.goal_label} {goal.prompt_level && `— ${goal.prompt_level}`} {goal.detail_value}</p>)}

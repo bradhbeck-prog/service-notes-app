@@ -51,7 +51,7 @@ async function loadAuthorizedNote(request, noteId) {
 
   const { data: note, error: noteError } = await admin.from("service_notes").select(`
     id, participant_id, worker_id, shift_date, shift_end_date, date_completed, signed_at, time_in, time_out,
-    service, location, narrative, goals, goal_details, prompt_levels, status, late_submission_reason,
+    service, location, service_segments, narrative, goals, goal_details, prompt_levels, status, late_submission_reason,
     worker_signature_mode, worker_typed_signature, worker_drawn_signature, worker_signature_font,
     workers(id, name, auth_user_id),
     participants(
@@ -120,6 +120,7 @@ export async function POST(req) {
       timeOut: note.time_out,
       service: note.service,
       location: note.location,
+      serviceSegments: note.service_segments,
       outcomePhrase: outcome.outcome_phrase || "",
       outcomeStatement: outcome.outcome_statement || "",
       outcomeActionPlan: outcome.outcome_action_plan || "",
@@ -145,6 +146,7 @@ export async function POST(req) {
       timeOut,
       service,
       location,
+      serviceSegments,
       outcomePhrase,
       outcomeStatement,
       outcomeActionPlan,
@@ -410,8 +412,6 @@ export async function POST(req) {
       return acc;
     }, {});
 
-    const headerHeight = 40 + 20 + 20 + 20 + 20 + 20 + 20 + 20 + 20;
-
     const goalsHeight = estimateGoalsHeight(groupedGoals);
     const noteHeight = estimateNoteHeight(noteText);
     const signatureHeight = estimateSignatureHeight();
@@ -446,26 +446,27 @@ export async function POST(req) {
     page.drawText(`Date Completed (system recorded): ${formattedDateCompleted}`, { x: LEFT, y, size: 12, font });
 
     y -= 20;
-    page.drawText(`Shift Start: ${formattedDate} at ${formattedTimeIn}`, { x: LEFT, y, size: 12, font });
-
-    y -= 20;
-    page.drawText(`Shift End: ${formatDate(shiftEndDate)} at ${formattedTimeOut}`, { x: LEFT, y, size: 12, font });
-
-    y -= 20;
-    page.drawText(`Service: ${service}`, {
-      x: LEFT,
-      y,
-      size: 12,
-      font,
-    });
-
-    y -= 20;
-    page.drawText(
-      `Location: ${location === "community" ? "Community" : "Home"}`,
-      { x: LEFT, y, size: 12, font }
-    );
-
-    y -= 20;
+    if (Array.isArray(serviceSegments) && serviceSegments.length > 1) {
+      const blockWidth = CONTENT_WIDTH;
+      serviceSegments.forEach((block, index) => {
+        const title = `Service block ${index + 1}: ${block.service}`;
+        const times = `Start: ${formatDate(block.startDate)} at ${formatTime(block.startTime)} | End: ${formatDate(block.endDate)} at ${formatTime(block.endTime)}`;
+        ensureSpace(getWrappedTextHeight(title, boldFont, 12, blockWidth, 17)
+          + getWrappedTextHeight(times, font, 12, blockWidth, 17) + 27);
+        y = drawWrappedText(page, title, LEFT, y, blockWidth, 17, boldFont, 12);
+        page.drawText(`Location: ${block.location === "community" ? "Community" : "Home"}`, { x: LEFT, y, size: 12, font });
+        y = drawWrappedText(page, times, LEFT, y - 17, blockWidth, 17, font, 12) - 10;
+      });
+    } else {
+      page.drawText(`Shift Start: ${formattedDate} at ${formattedTimeIn}`, { x: LEFT, y, size: 12, font });
+      y -= 20;
+      page.drawText(`Shift End: ${formatDate(shiftEndDate)} at ${formattedTimeOut}`, { x: LEFT, y, size: 12, font });
+      y -= 20;
+      page.drawText(`Service: ${service}`, { x: LEFT, y, size: 12, font });
+      y -= 20;
+      page.drawText(`Location: ${location === "community" ? "Community" : "Home"}`, { x: LEFT, y, size: 12, font });
+      y -= 20;
+    }
 
     ensureSpace(goalsHeight);
 
@@ -684,7 +685,7 @@ pages.forEach((p, index) => {
           participantName,
           workerName,
           pdfBuffer,
-          fileName: createServiceNoteFileName(participantName, shiftDate, service),
+          fileName: createServiceNoteFileName(participantName, shiftDate, serviceSegments?.length > 1 ? "Multiple Services" : service),
           shiftDate,
           service,
         });
@@ -693,7 +694,7 @@ pages.forEach((p, index) => {
       }
     }
 
-    const fileName = createServiceNoteFileName(participantName, shiftDate, service);
+    const fileName = createServiceNoteFileName(participantName, shiftDate, serviceSegments?.length > 1 ? "Multiple Services" : service);
 
     return new Response(pdfBytes, {
       headers: {

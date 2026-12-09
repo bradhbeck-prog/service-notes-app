@@ -4,6 +4,7 @@ import { mileageService, validateTrips } from "../../../../lib/mileage.mjs";
 import { mileagePilotAllows } from "../../../../lib/mileage-pilot.mjs";
 import { normalizeMileageSignature } from "../../../../lib/mileage-signature.mjs";
 import { notifyMileageReview } from "../../../../lib/mileage-email.js";
+import { goalAppliesToServices, validateContinuousBlocks } from "../../../../lib/continuous-service-notes.mjs";
 
 export const runtime = "nodejs";
 
@@ -59,16 +60,20 @@ export async function POST(request) {
 
   let body;
   try { body = await request.json(); } catch { return json({ error: "Invalid service-note request." }, 400); }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "Invalid service-note request." }, 400);
 
   const participantId = text(body.participantId);
   const currentNoteId = text(body.currentNoteId);
-  const shiftDate = text(body.shiftDate);
-  const shiftEndDate = text(body.shiftEndDate ?? shiftDate);
+  let shiftDate = text(body.shiftDate);
+  let shiftEndDate = text(body.shiftEndDate ?? shiftDate);
   const lateReason = typeof body.lateSubmissionReason === "string" ? body.lateSubmissionReason.trim() : "";
-  const timeIn = text(body.timeIn);
-  const timeOut = text(body.timeOut);
-  const service = text(body.service);
-  const location = text(body.location);
+  let timeIn = text(body.timeIn);
+  let timeOut = text(body.timeOut);
+  let service = text(body.service);
+  let location = text(body.location);
+  const hasBlocksField = Object.hasOwn(body, "serviceSegments");
+  if (hasBlocksField && !Array.isArray(body.serviceSegments)) return json({ error: "Invalid service blocks." }, 400);
+  const multipleBlocks = Boolean(body.serviceSegments?.length);
   const narrative = text(body.noteText);
   const selectedGoalIds = [...new Set((Array.isArray(body.selectedGoals) ? body.selectedGoals : []).map(String))];
   const goalDetails = normalizeObject(body.goalDetails);
@@ -84,28 +89,47 @@ export async function POST(request) {
   if (signatureMode === "typed" && !typedSignature) return json({ error: "Type your signature before submitting." }, 400);
   if (signatureMode === "draw" && !drawnSignature) return json({ error: "Draw your signature before submitting." }, 400);
 
-  const interval = shiftInterval(shiftDate, timeIn, shiftEndDate, timeOut);
-  if (!interval) return json({ error: "Enter valid dates and times. The shift must end after it starts." }, 400);
-
   const { data: assignment } = await admin.from("worker_participants").select("participant_id")
     .eq("worker_id", worker.id).eq("participant_id", participantId).maybeSingle();
   if (!assignment) return json({ error: "You are not assigned to this participant." }, 403);
 
-  const { data: participant } = await admin.from("participants").select("id, name, active, prompt_levels, workspace_id")
+  const { data: participant } = await admin.from("participants").select("id, name, active, prompt_levels, workspace_id, continuous_notes_enabled")
     .eq("id", participantId).eq("active", true).maybeSingle();
   if (!participant) return json({ error: "This participant is not active." }, 404);
 
-  const { data: participantService } = await admin.from("participant_services").select("id, service_name")
-    .eq("participant_id", participantId).eq("service_name", service).eq("active", true).maybeSingle();
-  if (!participantService) return json({ error: "Choose one of this participant's active services." }, 400);
+  let serviceSegments = null;
+  let serviceIds;
+  if (multipleBlocks) {
+    if (participant.continuous_notes_enabled !== true) return json({ error: "Multiple service blocks are not enabled for this participant." }, 403);
+    const { data, error } = await admin.from("participant_services").select("id, service_name, active")
+      .eq("participant_id", participantId).eq("active", true);
+    if (error) return json({ error: "The active services could not be checked." }, 503);
+    const result = validateContinuousBlocks(body.serviceSegments, data);
+    if (result.error) return json({ error: result.error }, 400);
+    ({ segments: serviceSegments, serviceIds } = result);
+    const first = serviceSegments[0], last = serviceSegments.at(-1);
+    ({ startDate: shiftDate, startTime: timeIn, service, location } = first);
+    ({ endDate: shiftEndDate, endTime: timeOut } = last);
+    if (body.mileage != null) return json({ error: "Use a standalone mileage log for this shift before submitting a note with multiple service blocks." }, 400);
+  } else {
+    const { data: participantService } = await admin.from("participant_services").select("id, service_name")
+      .eq("participant_id", participantId).eq("service_name", service).eq("active", true).maybeSingle();
+    if (!participantService) return json({ error: "Choose one of this participant's active services." }, 400);
+    serviceIds = [participantService.id];
+  }
+  const interval = shiftInterval(shiftDate, timeIn, shiftEndDate, timeOut);
+  if (!interval) return json({ error: "Enter valid dates and times. The shift must end after it starts." }, 400);
   const mileageAvailable = process.env.DREAMNOTE_MILEAGE_ENABLED === "true"
     && (currentNoteId || body.mileage != null) && await mileagePilotAllows(admin, participantId);
 
   if (currentNoteId) {
-    const { data: draft } = await admin.from("service_notes").select("id")
+    const { data: draft } = await admin.from("service_notes").select("id,service_segments")
       .eq("id", currentNoteId).eq("worker_id", worker.id).eq("participant_id", participantId)
       .eq("status", "draft").maybeSingle();
     if (!draft) return json({ error: "Only your own saved draft can be submitted." }, 403);
+    if (draft.service_segments?.length && !hasBlocksField) {
+      return json({ error: "Reopen this draft before submitting so all saved service blocks are included." }, 409);
+    }
     if (mileageAvailable && !Object.hasOwn(body, "mileage")) {
       const savedMileage = await admin.from("mileage_drafts").select("note_id").eq("note_id", currentNoteId).maybeSingle();
       if (savedMileage.error || savedMileage.data) {
@@ -137,11 +161,7 @@ export async function POST(request) {
   }
 
   for (const goal of selectedGoals) {
-    const applicableIds = Array.isArray(goal.applicable_service_ids) ? goal.applicable_service_ids.map(String) : [];
-    const appliesToService = applicableIds.length
-      ? applicableIds.includes(String(participantService.id))
-      : !goal.participant_service_id || String(goal.participant_service_id) === String(participantService.id);
-    if (!appliesToService) return json({ error: `“${goal.goal_label}” is not available for the selected service.` }, 400);
+    if (!goalAppliesToServices(goal, serviceIds)) return json({ error: `“${goal.goal_label}” is not available for the selected service.` }, 400);
     if (goal.requires_detail && !goalDetails[String(goal.id)]) return json({ error: `Complete the required response for: ${goal.goal_label}` }, 400);
     if (goal.requires_prompt_level && !promptLevels[String(goal.id)]) return json({ error: `Choose the required prompt level for: ${goal.goal_label}` }, 400);
     const allowedPromptLevels = Array.isArray(participant.prompt_levels) && participant.prompt_levels.length
@@ -185,7 +205,7 @@ export async function POST(request) {
   const draftValues = {
     worker_id: worker.id, participant_id: participantId, shift_date: shiftDate, time_in: timeIn,
     shift_end_date: shiftEndDate,
-    time_out: timeOut, service, location: location === "home" ? "home" : "community",
+    time_out: timeOut, service, location: location === "home" ? "home" : "community", service_segments: serviceSegments,
     narrative, goals: selectedGoalIds, goal_details: goalDetails, prompt_levels: promptLevels,
     status: "draft", worker_signature_mode: signatureMode,
     worker_typed_signature: signatureMode === "typed" ? typedSignature : null,

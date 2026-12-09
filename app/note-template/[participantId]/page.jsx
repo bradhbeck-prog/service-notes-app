@@ -4,12 +4,14 @@ import { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
 import ShiftDates from "../../components/ShiftDates";
+import ServiceBlocks from "../../components/ServiceBlocks";
 import NoteActions from "../../components/NoteActions";
 import { easternShiftDefaults, suggestedEndDate } from "../../../lib/shift-dates.mjs";
 import { noteGoalGroups } from "../../../lib/goal-category-order.mjs";
 import { MileageTrips, readAdminMileageView } from "../../components/Mileage";
 import { WorkerMileage } from "../../components/WorkerMileage";
 import { mileageService, MILEAGE_ATTESTATION } from "../../../lib/mileage.mjs";
+import { MAX_SERVICE_BLOCKS, eligibleContinuousServices, goalAppliesToServices, nextServiceBlock } from "../../../lib/continuous-service-notes.mjs";
 
 const DEFAULT_PROMPT_LEVELS = [
   "Independent",
@@ -95,6 +97,7 @@ export default function NoteTemplatePreviewPage() {
   const [timeOut, setTimeOut] = useState(getCurrentTime());
   const [location, setLocation] = useState("community");
   const [service, setService] = useState("");
+  const [additionalBlocks, setAdditionalBlocks] = useState([]);
   const [selectedGoals, setSelectedGoals] = useState([]);
   const [promptLevels, setPromptLevels] = useState({});
   const [signatureMode, setSignatureMode] = useState("typed");
@@ -132,6 +135,7 @@ export default function NoteTemplatePreviewPage() {
 
       const loadedParticipant = result.participant;
       setParticipant(loadedParticipant);
+      setAdditionalBlocks([]);
       setViewerRole(result.viewerRole || "");
 
       const firstService = loadedParticipant.participant_services?.find((s) => s.active);
@@ -153,24 +157,28 @@ export default function NoteTemplatePreviewPage() {
   }, [viewerRole, participantId, workerId]);
   const mileageReady = viewerRole === "admin" && Boolean(workerId) && mileageView?.ready === true;
   const hasMileage = mileageReady && mileageTrips.length > 0;
-  const canAddMileage = mileageReady && mileageService(service) && Boolean(shiftDate)
+  const multipleBlocks = additionalBlocks.length > 0;
+  const canAddMileage = !multipleBlocks && mileageReady && mileageService(service) && Boolean(shiftDate)
     && shiftDate === (endDateOverride ?? suggestedEndDate(shiftDate, timeIn, timeOut));
 
   const activeServices = participant?.participant_services?.filter((s) => s.active) || [];
-  const selectedServiceRow =
-    activeServices.find((s) => s.service_name === service) || null;
+  const continuousServices = eligibleContinuousServices(activeServices);
+  const canAddBlock = participant?.continuous_notes_enabled === true
+    && continuousServices.some(row => row.service_name === service) && additionalBlocks.length < MAX_SERVICE_BLOCKS - 1;
+  const serviceIds = (primary, blocks) => activeServices.filter(row => row.service_name === primary
+    || blocks.some(block => block.service === row.service_name)).map(row => row.id);
+  const visibleServiceIds = serviceIds(service, additionalBlocks);
+
+  function updateBlocks(next, primary = service) {
+    setAdditionalBlocks(next);
+    const allowed = new Set((participant?.participant_goals || [])
+      .filter(goal => goal.active && goalAppliesToServices(goal, serviceIds(primary, next))).map(goal => String(goal.id)));
+    setSelectedGoals(current => current.filter(id => allowed.has(id)));
+  }
 
   const visibleGoals = (participant?.participant_goals || [])
     .filter((goal) => goal.active)
-    .filter((goal) => {
-      const applicableServiceIds = Array.isArray(goal.applicable_service_ids)
-        ? goal.applicable_service_ids
-        : [];
-      if (applicableServiceIds.length === 0 && !goal.participant_service_id) return true;
-      if (applicableServiceIds.includes(selectedServiceRow?.id)) return true;
-      if (applicableServiceIds.length === 0 && goal.participant_service_id === selectedServiceRow?.id) return true;
-      return selectedGoals.includes(String(goal.id));
-    })
+    .filter(goal => goalAppliesToServices(goal, visibleServiceIds) || (!multipleBlocks && selectedGoals.includes(String(goal.id))))
     .sort((a, b) => a.sort_order - b.sort_order);
 
   const groupedVisibleGoals = noteGoalGroups(visibleGoals, participant?.goal_category_order);
@@ -291,7 +299,8 @@ export default function NoteTemplatePreviewPage() {
           <div className="dn-note-fields" style={{ display: "grid", gap: 16, marginTop: 20, ...cardStyle }}>
             <h2 className="dn-note-section-title"><span className="dn-step dn-step-blue" aria-hidden="true">01</span>Shift details</h2>
             <ShiftDates startDate={shiftDate} endDate={endDateOverride} startTime={timeIn} endTime={timeOut}
-              setStartDate={setShiftDate} setEndDate={setEndDateOverride} setStartTime={setTimeIn} setEndTime={setTimeOut} />
+              setStartDate={setShiftDate} setEndDate={setEndDateOverride} setStartTime={setTimeIn} setEndTime={setTimeOut}
+              showEndDateHint={!multipleBlocks} />
 
             <div>
               <label style={{ display: "block", marginBottom: 6, fontWeight: 600 }}>
@@ -301,12 +310,12 @@ export default function NoteTemplatePreviewPage() {
                 value={service}
                 onChange={(e) => {
                   setService(e.target.value);
-                  setSelectedGoals([]);
-                  setPromptLevels({});
+                  if (multipleBlocks) updateBlocks(additionalBlocks, e.target.value);
+                  else { setSelectedGoals([]); setPromptLevels({}); }
                 }}
                 style={inputStyle}
               >
-                {activeServices.map((s) => (
+                {(multipleBlocks ? continuousServices : activeServices).map((s) => (
                   <option key={s.id} value={s.service_name}>
                     {s.service_name}
                   </option>
@@ -341,6 +350,13 @@ export default function NoteTemplatePreviewPage() {
                 Community
               </label>
             </div>
+
+            <ServiceBlocks blocks={additionalBlocks} services={continuousServices}
+              onChange={(key, values) => updateBlocks(additionalBlocks.map(block => block.key === key ? { ...block, ...values } : block))}
+              onRemove={key => updateBlocks(additionalBlocks.filter(block => block.key !== key))} />
+            {canAddBlock && <div><button type="button" onClick={() => updateBlocks([...additionalBlocks,
+              nextServiceBlock(additionalBlocks.at(-1) || { endDate: endDateOverride ?? suggestedEndDate(shiftDate, timeIn, timeOut), endTime: timeOut }),
+            ])}>Add another service block</button></div>}
 
             <div
               className="dn-note-goals"

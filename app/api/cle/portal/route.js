@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { noteServiceLabel } from "../../../../lib/continuous-service-notes.mjs";
 
 export const runtime = "nodejs";
 
@@ -18,7 +19,7 @@ function formatShortDate(dateStr) {
 
 function formatNoteTitle(note) {
   const date = formatShortDate(note.shift_date);
-  const service = note.service || "Service";
+  const service = noteServiceLabel(note);
   const worker = note.workers?.name || "Worker";
   return `${date} · ${service} · ${worker}`;
 }
@@ -123,7 +124,7 @@ export async function GET(request) {
 
   const { data: noteRows, error: notesError } = await admin
     .from("service_notes")
-    .select("id, shift_date, date_completed, signed_at, time_in, time_out, service, location, status, created_at, late_submission_reason, workers(name)")
+    .select("id, shift_date, shift_end_date, date_completed, signed_at, time_in, time_out, service, service_segments, location, status, created_at, late_submission_reason, workers(name)")
     .eq("participant_id", participant.id)
     .eq("status", "submitted")
     .order("shift_date", { ascending: false })

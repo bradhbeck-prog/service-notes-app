@@ -4,7 +4,7 @@ import { useId } from "react";
 import { suggestedEndDate } from "../../lib/shift-dates.mjs";
 
 export default function ShiftDates({ startDate, endDate, startTime, endTime, setStartDate, setEndDate,
-  setStartTime, setEndTime, disabled = false }) {
+  setStartTime, setEndTime, disabled = false, showEndDateHint = true }) {
   const id = useId();
   const automaticEnd = suggestedEndDate(startDate, startTime, endTime);
   const displayedEnd = endDate ?? automaticEnd;
@@ -26,7 +26,7 @@ export default function ShiftDates({ startDate, endDate, startTime, endTime, set
         <input id={id + "-end-time"} type="time" value={endTime} disabled={disabled}
           onChange={(e) => setEndTime(e.target.value)} />
       </label>
-      {displayedEnd && displayedEnd !== startDate && <small className="dn-shift-hint" role="status">
+      {showEndDateHint && displayedEnd && displayedEnd !== startDate && <small className="dn-shift-hint" role="status">
         {endDate == null ? "End Date moved to the next day. Check both dates before submitting." : "This shift starts and ends on different dates."}
       </small>}
     </div>

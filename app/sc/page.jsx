@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "../../lib/supabase";
+import { noteCoversDate, noteServiceNames } from "../../lib/continuous-service-notes.mjs";
 
 function formatDate(value) {
   if (!value) return "Not set";
@@ -95,8 +96,8 @@ export default function SupportCoordinatorPortal() {
   const selectedParticipant = participants.find((item) => item.id === selectedParticipantId) || null;
   const participantNotes = useMemo(() => notes.filter((note) => note.participant_id === selectedParticipantId), [notes, selectedParticipantId]);
   const workerOptions = [...new Set(participantNotes.map((note) => note.workers?.name).filter(Boolean))].sort();
-  const serviceOptions = [...new Set(participantNotes.map((note) => note.service).filter(Boolean))].sort();
-  const filteredNotes = participantNotes.filter((note) => (!dateFilter || note.shift_date === dateFilter) && (!workerFilter || note.workers?.name === workerFilter) && (!serviceFilter || note.service === serviceFilter));
+  const serviceOptions = [...new Set(participantNotes.flatMap(noteServiceNames))].sort();
+  const filteredNotes = participantNotes.filter((note) => noteCoversDate(note, dateFilter) && (!workerFilter || note.workers?.name === workerFilter) && (!serviceFilter || noteServiceNames(note).includes(serviceFilter)));
   const monthOptions = useMemo(() => [...new Set(participantNotes.map((note) => String(note.shift_date || "").slice(0, 7)).filter((month) => /^\d{4}-\d{2}$/.test(month)))].sort().reverse(), [participantNotes]);
   useEffect(() => { setArchiveMonth(monthOptions[0] || ""); }, [selectedParticipantId, monthOptions]);
 

@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { noteServiceLabel } from "../../../../lib/continuous-service-notes.mjs";
 
 export const runtime = "nodejs";
 
@@ -37,7 +38,7 @@ export async function GET(request) {
   const activeIds = (participants || []).map((participant) => participant.id);
   const { data: notes, error: notesError } = activeIds.length
     ? await admin.from("service_notes")
-        .select("id, participant_id, shift_date, date_completed, signed_at, service, location, created_at, workers(name)")
+        .select("id, participant_id, shift_date, shift_end_date, date_completed, signed_at, service, service_segments, location, created_at, workers(name)")
         .in("participant_id", activeIds).eq("status", "submitted")
         .order("shift_date", { ascending: false }).order("created_at", { ascending: false }).limit(1000)
     : { data: [], error: null };
@@ -46,7 +47,7 @@ export async function GET(request) {
     coordinator,
     participants: (participants || []).map(p => ({ ...p, assignmentRole: assignments.get(p.id)?.assignment_role,
       canViewMileage: assignments.get(p.id)?.can_view_mileage === true })),
-    notes: (notes || []).map((note) => ({ ...note, title: `${formatShortDate(note.shift_date)} · ${note.service || "Service"} · ${note.workers?.name || "Worker"}` })),
+    notes: (notes || []).map((note) => ({ ...note, title: `${formatShortDate(note.shift_date)} · ${noteServiceLabel(note)} · ${note.workers?.name || "Worker"}` })),
   });
 }
 

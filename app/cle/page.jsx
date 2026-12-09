@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "../../lib/supabase";
+import { noteCoversDate, noteServiceNames } from "../../lib/continuous-service-notes.mjs";
 import { CleNoteCorrections } from "../components/NoteCorrections";
 import { RecentNoteSettings } from "../components/RecentNotes";
 import { MileageCle } from "../components/Mileage";
@@ -495,13 +496,13 @@ export default function ClePortalPage() {
   ).sort();
 
   const serviceOptions = Array.from(
-    new Set(notes.map((note) => note.service).filter(Boolean))
+    new Set(notes.flatMap(noteServiceNames))
   ).sort();
 
   const filteredNotes = notes.filter((note) => {
-    if (dateFilter && note.shift_date !== dateFilter) return false;
+    if (!noteCoversDate(note, dateFilter)) return false;
     if (workerFilter && note.workers?.name !== workerFilter) return false;
-    if (serviceFilter && note.service !== serviceFilter) return false;
+    if (serviceFilter && !noteServiceNames(note).includes(serviceFilter)) return false;
     return true;
   });
 

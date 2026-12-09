@@ -67,6 +67,32 @@ const save = overrides => POST(new Request(settings, {
   body: JSON.stringify({ action: "save_cle_contact_name", participantId: participant.id,
     cleName: "Taylor Fiction", clePplId: "PA-CLE01", cleAccountId: participant.cle_auth_user_id, cleEmail: participant.cle_email, ...overrides }),
 }));
+
+test("only an admin in the participant's workspace can switch on continuous notes", async () => {
+  const saveSetting = enabled => save({ action: "set_continuous_notes", enabled });
+  stub(false);
+  assert.equal((await saveSetting(true)).status, 403);
+  stub(true);
+  assert.equal((await saveSetting("true")).status, 400);
+  const updates = [];
+  const scoped = [];
+  globalThis.cleContactTestDb.from = table => {
+    const chain = {};
+    let update;
+    chain.eq = (...args) => { if (table === "participants") scoped.push(args); return chain; };
+    chain.limit = chain.select = chain.in = () => chain;
+    chain.update = values => { assert.equal(table, "participants"); update = values; updates.push(values); return chain; };
+    chain.maybeSingle = async () => ({ data: table === "workspace_memberships"
+      ? { workspace_id: "test-workspace", role: "owner" } : update || participant });
+    return chain;
+  };
+  assert.equal((await (await saveSetting(true)).json()).enabled, true);
+  assert.deepEqual(updates, [{ continuous_notes_enabled: true }]);
+  assert.deepEqual(scoped, [
+    ["id", participant.id], ["workspace_id", "test-workspace"], ["active", true],
+    ["id", participant.id], ["workspace_id", "test-workspace"], ["active", true],
+  ]);
+});
 test("the general admin endpoint saves the name with the current identity, without needing mileage enabled", async () => {
   const called = stub();
   assert.equal((await save()).status, 200);

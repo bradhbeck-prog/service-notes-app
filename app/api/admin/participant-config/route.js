@@ -50,7 +50,7 @@ export async function GET(request) {
   const workerMileageTools = workerMileageToolsEnabled();
 
   const { data: participants, error } = await admin.from("participants").select(`
-    id, name, cle_email, cle_auth_user_id, cle_invited_at, active, service_name, workspace_id, prompt_levels, goal_category_order,
+    id, name, cle_email, cle_auth_user_id, cle_invited_at, active, service_name, workspace_id, prompt_levels, goal_category_order, continuous_notes_enabled,
     participant_services (id, service_name, active),
     participant_goals (
       id, participant_id, participant_service_id, applicable_service_ids, goal_label, category_name,
@@ -86,6 +86,15 @@ export async function POST(request) {
   const { data: participant } = await admin.from("participants").select("id, name, goal_category_order, cle_email, cle_auth_user_id")
     .eq("id", participantId).eq("workspace_id", membership.workspace_id).eq("active", true).maybeSingle();
   if (!participant) return json({ error: "Participant not found in your workspace." }, 404);
+
+  if (action === "set_continuous_notes") {
+    if (typeof body.enabled !== "boolean") return json({ error: "Choose whether to allow multiple service blocks." }, 400);
+    const { data, error } = await admin.from("participants").update({ continuous_notes_enabled: body.enabled })
+      .eq("id", participant.id).eq("workspace_id", membership.workspace_id).eq("active", true)
+      .select("continuous_notes_enabled").maybeSingle();
+    if (error || !data) return json({ error: "This service-note setting could not be saved." }, 503);
+    return json({ enabled: data.continuous_notes_enabled, message: "Service-note setting saved." });
+  }
 
   if (action === "save_cle_contact_name") {
     const parsed = parseClePrintedName(body.cleName);

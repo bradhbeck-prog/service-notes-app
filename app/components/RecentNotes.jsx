@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { supabase } from "../../lib/supabase";
+import { noteServiceLabel } from "../../lib/continuous-service-notes.mjs";
+import { RecordedServiceTimes } from "./ServiceBlocks";
 const panel = { margin: "14px 0", padding: 16, border: "1px solid var(--dn-border)", borderRadius: 12, background: "var(--dn-blue-pale, #eef6ff)" };
 async function call(participantId, settings, noteLimit, { accessOnly = false, signal } = {}) {
   const { data: { session } } = await supabase.auth.getSession();
@@ -73,8 +75,8 @@ export function WorkerRecentNotes({ participantId }) {
       <p>Read-only examples for this participant. Complete your own note for the services you actually provide.</p>
       {busy && <p role="status">Loading…</p>}{message && <p role="status">{message}</p>}
       {notes.map(note => <details key={note.id} style={{ padding: 12, marginBottom: 10, background: "var(--dn-legacy-panel, white)", borderRadius: 8, overflowWrap: "anywhere" }}>
-        <summary>{note.shift_date} · {note.service} · {note.workers?.name}</summary>
-        <p>{note.time_in}–{note.shift_end_date && note.shift_end_date !== note.shift_date ? `${note.shift_end_date} ` : ""}{note.time_out} · {note.location}</p>
+        <summary>{note.shift_date} · {noteServiceLabel(note)} · {note.workers?.name}</summary>
+        <RecordedServiceTimes note={note} />
         {(note.goal_responses || []).map((goal, index) => <p key={index}>{goal.label}{goal.prompt ? ` — ${goal.prompt}` : ""}{goal.detail ? `: ${goal.detail}` : ""}</p>)}
         <p style={{ whiteSpace: "pre-wrap" }}>{note.narrative}</p>
         {note.corrections.map((row, index) => <aside key={index} style={{ ...panel, whiteSpace: "pre-wrap" }}><strong>Signed correction</strong><p>{row.correction_text}</p><p>Reason: {row.correction_reason}</p><p>{row.signed_name} · {new Date(row.submitted_at).toLocaleString("en-US", { timeZone: "America/New_York", timeZoneName: "short" })}</p></aside>)}

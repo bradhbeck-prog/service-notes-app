@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { blocks, ihcs } from "./fixtures/continuous-service-blocks.mjs";
 
 const require = createRequire(import.meta.url);
 const { transformSync } = require("next/dist/build/swc");
@@ -19,7 +20,7 @@ new Function("module", "exports", "require", code)(module, module.exports, name 
 });
 const { POST } = module.exports;
 
-async function render(reason, extraNarrative = "") {
+async function render(reason, extraNarrative = "", overrides = {}) {
   globalThis.pdfReasonTestNote = {
     workerOwnsNote: true, corrections: [],
     note: {
@@ -32,6 +33,7 @@ async function render(reason, extraNarrative = "") {
       late_submission_reason: reason,
       workers: { name: "Sample Worker" },
       participants: { name: "Sample Participant", participant_goals: [], participant_outcomes: [] },
+      ...overrides,
     },
   };
   const drawn = [];
@@ -49,6 +51,9 @@ async function render(reason, extraNarrative = "") {
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (process.env.DREAMNOTE_PDF_QA && reason === "Internet service was down.") {
       await writeFile(process.env.DREAMNOTE_PDF_QA, bytes);
+    }
+    if (process.env.DREAMNOTE_BLOCK_PDF_QA && overrides.service_segments?.length === 3) {
+      await writeFile(process.env.DREAMNOTE_BLOCK_PDF_QA, bytes);
     }
     const document = await PDFDocument.load(bytes);
     return { drawn, document };
@@ -68,6 +73,24 @@ test("PDF displays the saved late reason, never a supplied replacement", async (
 test("legacy or on-time notes do not gain an empty late-reason section", async () => {
   const { drawn } = await render(null);
   assert.ok(!drawn.some(row => row.text.includes("Reason for late submission")));
+  assert.ok(drawn.some(row => row.text === "Service: Companion"));
+  assert.ok(!drawn.some(row => row.text.startsWith("Service block")));
+});
+
+test("a combined PDF preserves each block’s proper date, service, location and times", async () => {
+  const { drawn } = await render(null, "", {
+    service_segments: blocks, service: ihcs, shift_date: "2026-11-13",
+    time_in: "21:00", time_out: "09:00",
+  });
+  for (const line of [
+    `Service block 1: ${ihcs}`, "Service block 2: Companion", `Service block 3: ${ihcs}`,
+    "Start: 11/13/2026 at 9:00 PM | End: 11/13/2026 at 11:00 PM",
+    "Start: 11/13/2026 at 11:00 PM | End: 11/14/2026 at 7:00 AM",
+    "Start: 11/14/2026 at 7:00 AM | End: 11/14/2026 at 9:00 AM",
+  ]) assert.ok(drawn.some(row => row.text === line), line);
+  assert.deepEqual(drawn.filter(row => row.text.startsWith("Location:")).map(row => row.text),
+    ["Location: Community", "Location: Home", "Location: Home"]);
+  assert.equal(drawn.filter(row => row.text === "Fictional service note for testing.").length, 1);
 });
 
 test("long reasons stay inside the page and long notes paginate", async () => {

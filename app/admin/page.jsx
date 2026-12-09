@@ -83,6 +83,7 @@ export default function AdminDashboard() {
   const [setupLink, setSetupLink] = useState("");
   const [selectedServiceNames, setSelectedServiceNames] = useState([]);
   const [savingServices, setSavingServices] = useState(false);
+  const [savingContinuousNotes, setSavingContinuousNotes] = useState(false);
   const [serviceMessage, setServiceMessage] = useState("");
   const [selectedPromptLevels, setSelectedPromptLevels] = useState(DEFAULT_PROMPT_LEVELS);
   const [savingPrompts, setSavingPrompts] = useState(false);
@@ -222,6 +223,20 @@ export default function AdminDashboard() {
     } finally {
       setSavingServices(false);
     }
+  }
+
+  async function setContinuousNotes(enabled) {
+    const selected = participant?.id;
+    if (!selected || savingContinuousNotes) return;
+    setSavingContinuousNotes(true);
+    setMessage("");
+    try {
+      const result = await callParticipantConfig({ action: "set_continuous_notes", enabled });
+      setParticipants(current => current.map(row => row.id === selected
+        ? { ...row, continuous_notes_enabled: result.enabled } : row));
+      setMessage(result.message);
+    } catch (error) { setMessage(error.message); }
+    finally { setSavingContinuousNotes(false); }
   }
   const availablePromptLevels = useMemo(() => {
     const custom = participantPromptLevels(participant).filter((level) => !DEFAULT_PROMPT_LEVELS.includes(level));
@@ -571,6 +586,11 @@ export default function AdminDashboard() {
           {serviceMessage && <div role="status" style={{ marginTop: 12, padding: 12, borderRadius: 8, background: serviceMessage.startsWith("Could not") ? "#fff0f0" : "var(--dn-good-panel, #e8faf3)", border: `1px solid ${serviceMessage.startsWith("Could not") ? "#d88" : C.teal}`, fontWeight: 700 }}>{serviceMessage}</div>}
           {!selectedServiceNames.length && <p style={{ color: "var(--dn-error, #9b2c2c)", fontWeight: 700 }}>At least one service is required.</p>}
           {servicesDirty && selectedServiceNames.length > 0 && <p style={{ padding: 10, borderRadius: 8, background: "var(--dn-yellow-pale)", color: C.ink, fontWeight: 700 }}>Save these service changes before adding or editing goals.</p>}
+          <div style={{ marginTop: 16, paddingTop: 12, borderTop: `1px solid ${C.border}` }}>
+            <label style={checkLabel}><input type="checkbox" checked={participant.continuous_notes_enabled === true}
+              disabled={savingContinuousNotes} onChange={e => setContinuousNotes(e.target.checked)} /> Allow back-to-back service blocks in one note</label>
+            <small style={{ color: C.muted }}>For workers recording continuous In-Home and Community Supports or Companion services with this participant.</small>
+          </div>
         </details>
         <details open id="goals" style={{ ...card, marginTop: 18, scrollMarginTop: 20 }}>
           <summary style={summaryStyle}>Goals</summary>
