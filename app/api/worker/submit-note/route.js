@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { shiftInterval, shiftsOverlap } from "../../../../lib/shift-dates.mjs";
-import { mileageService, validateTrips } from "../../../../lib/mileage.mjs";
+import { noteMileageDates, validateTrips } from "../../../../lib/mileage.mjs";
 import { mileagePilotAllows } from "../../../../lib/mileage-pilot.mjs";
 import { normalizeMileageSignature } from "../../../../lib/mileage-signature.mjs";
 import { notifyMileageReview } from "../../../../lib/mileage-email.js";
@@ -110,7 +110,6 @@ export async function POST(request) {
     const first = serviceSegments[0], last = serviceSegments.at(-1);
     ({ startDate: shiftDate, startTime: timeIn, service, location } = first);
     ({ endDate: shiftEndDate, endTime: timeOut } = last);
-    if (body.mileage != null) return json({ error: "Use a standalone mileage log for this shift before submitting a note with multiple service blocks." }, 400);
   } else {
     const { data: participantService } = await admin.from("participant_services").select("id, service_name")
       .eq("participant_id", participantId).eq("service_name", service).eq("active", true).maybeSingle();
@@ -183,11 +182,18 @@ export async function POST(request) {
 
   let mileageTrips = null;
   if (body.mileage != null) {
-    if (!mileageAvailable || !mileageService(service) || shiftDate !== shiftEndDate) {
-      return json({ error: "Mileage is only available for eligible services completed on one calendar day." }, 400);
+    const serviceBlocks = serviceSegments || [
+      { service, startDate: shiftDate, startTime: timeIn, endDate: shiftEndDate, endTime: timeOut },
+    ];
+    const tripDates = noteMileageDates(serviceBlocks);
+    if (!mileageAvailable || !tripDates.length) {
+      return json({ error: "Mileage is only available on eligible service dates for shifts of up to 24 hours." }, 400);
     }
-    const mileage = validateTrips(body.mileage.trips, selectedGoals);
+    const mileage = validateTrips(body.mileage.trips, selectedGoals, false, tripDates);
     if (mileage.error) return json({ error: mileage.error }, 400);
+    if (mileage.trips.some(trip => trip.serviceDate > dateCompleted)) {
+      return json({ error: "Mileage can only be submitted after the trips have happened." }, 400);
+    }
     if (body.mileage.attested !== true) return json({ error: "Check the mileage certification before submitting." }, 400);
     if (signatureMode !== "draw") return json({ error: "Draw your signature when submitting mileage." }, 400);
     const signatureImage = normalizeMileageSignature(drawnSignature);
@@ -199,7 +205,10 @@ export async function POST(request) {
     ]);
     if (participantSetup.error || workerSetup.error) return json({ error: "Mileage setup could not be checked." }, 503);
     if (!participantSetup.data?.enabled || !workerSetup.data) return json({ error: "Mileage is not set up for this participant and worker." }, 403);
-    mileageTrips = mileage.trips;
+    // Keep the signed payload unchanged for ordinary same-day notes.
+    mileageTrips = shiftDate === shiftEndDate
+      ? mileage.trips.map(({ serviceDate, ...trip }) => trip)
+      : mileage.trips;
   }
 
   const draftValues = {

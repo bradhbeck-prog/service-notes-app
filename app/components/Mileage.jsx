@@ -5,7 +5,7 @@ import SignatureCanvas from "react-signature-canvas";
 import { supabase } from "../../lib/supabase";
 import {
   applyRememberedDistance, reverseTripDistance, isPastMileageWindow, MAX_MILEAGE_TRIPS, MILEAGE_AGE_WARNING, MILEAGE_ATTESTATION,
-  knownMileageTripFields, mileageAddressKey, newTrip, wholeMiles,
+  knownMileageTripFields, mileageAddressKey, mileageLogDates, mileageTripDate, newTrip, wholeMiles,
 } from "../../lib/mileage.mjs";
 
 export async function readAdminMileageView(participantId, { view, workerId, page, signal }) {
@@ -207,7 +207,7 @@ function KnownMileageRoutes({ id, participantId, role, onUse, onClose, previewRo
   </section>;
 }
 
-function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, onEdit: change, onRemove, cleOnly, googleLookup, previewRoutes }) {
+function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, onEdit: change, onRemove, cleOnly, googleLookup, previewRoutes, tripDates }) {
   const [suggestions, setSuggestions] = useState(null);
   const [lookupOpen, setLookupOpen] = useState(false);
   const [routesOpen, setRoutesOpen] = useState(false);
@@ -259,6 +259,14 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
   }
   return <fieldset style={box}>
     <legend>Trip {index + 1}</legend>
+    {(tripDates?.length > 1 || (tripDates?.length === 1 && trip.serviceDate && !tripDates.includes(trip.serviceDate))) && <>
+      <label>Trip date<select style={fieldStyle} value={tripDates.includes(trip.serviceDate) ? trip.serviceDate : ""}
+        onChange={event => change({ serviceDate: event.target.value })}>
+        <option value="">Choose the date you drove</option>
+        {tripDates.map(date => <option key={date} value={date}>{showDate(date)}</option>)}
+      </select></label>
+      {tripDates.includes(trip.serviceDate) && <MileageAgeWarning date={trip.serviceDate} />}
+    </>}
     <label>Pickup address<input style={fieldStyle} maxLength={180} value={trip.origin}
       onChange={e => changeAddress("origin", e.target.value)} /></label>
     {choices.length > 0 && <label>Saved or recent destinations<select style={fieldStyle}
@@ -315,18 +323,19 @@ function MileageAgeWarning({ date }) {
   </p> : null;
 }
 
-export function MileageTrips({ participantId, shiftDate, settings, eligible, trips, goals, onChange, cleOnly = false }) {
+export function MileageTrips({ participantId, shiftDate, settings, eligible, trips, goals, onChange, cleOnly = false, tripDates }) {
   if (!eligible && !trips.length) return null;
   const ids = trips.map((trip, index) => trip.key || index);
+  const displayDate = tripDates ? (tripDates.length === 1 ? tripDates[0] : "") : shiftDate;
   return <section style={box} aria-label="Transportation mileage">
     {!cleOnly && <h3 style={{ marginTop: 0 }}>Transportation mileage</h3>}
     {!eligible ? <><p>Mileage cannot be included for this shift. If needed, use a separate paper log.</p>
       <button type="button" onClick={() => onChange([])}>Remove mileage from this note</button></> : !trips.length ? (
       <button type="button" onClick={() => onChange([{ ...newTrip(settings.home), key: crypto.randomUUID() }])}>Add mileage</button>
     ) : <>
-      <p>{shiftDate && !cleOnly ? `${showDate(shiftDate)} · ` : ""}Add one line per one-way trip with the participant in the vehicle.</p>
-      <MileageAgeWarning date={shiftDate} />
-      {trips.map((trip, index) => <MileageTrip key={ids[index]} {...{ participantId, trip, index, goals, cleOnly }}
+      <p>{displayDate && !cleOnly ? `${showDate(displayDate)} · ` : ""}Add one line per one-way trip with the participant in the vehicle.</p>
+      <MileageAgeWarning date={displayDate} />
+      {trips.map((trip, index) => <MileageTrip key={ids[index]} {...{ participantId, trip, index, goals, cleOnly, tripDates }}
         home={settings.home} googleLookup={settings.googleLookup} previewRoutes={settings.previewRoutes} earlierTrips={trips.slice(0, index)}
         onEdit={(values, matched) => onChange(current => current.map((t, i) => {
           if ((t.key || i) !== ids[index]) return t;
@@ -534,12 +543,13 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
     setOpen(e.currentTarget.open);
     if (!e.currentTarget.open) setSigned(false);
   }}>
-    <summary>{showDate(log.service_date)} · {log.workerName}{log.source === "cle" ? " (CLE)" : standalone ? " (mileage only)" : ""} · {total(log.trips)} mi · {
+    <summary>{mileageLogDates(log).map(showDate).join(" & ")} · {log.workerName}{log.source === "cle" ? " (CLE)" : standalone ? " (mileage only)" : ""} · {total(log.trips)} mi · {
       log.delivery_status === "sent" ? "Email accepted for delivery" : log.delivery_status === "sending" ? "Email not confirmed" : log.cle_signed_at ? "Signed" : "Awaiting signature"
     }</summary>
     {log.delivery_status !== "sent" && <MileageAgeWarning date={log.service_date} />}
     <ol style={{ overflowWrap: "anywhere" }}>{log.trips.map((trip, i) =>
-      <li key={i} style={{ marginBottom: 10 }}>{trip.origin} → {trip.destination}<br />{trip.purpose} · {trip.miles} mi</li>)}</ol>
+      <li key={i} style={{ marginBottom: 10 }}>{trip.origin} → {trip.destination}<br />
+        {trip.serviceDate && `${showDate(mileageTripDate(log, trip))} · `}{trip.purpose} · {trip.miles} mi</li>)}</ol>
     {log.source === "worker" && <button type="button" disabled={busy || readOnly} onClick={() => download(false)}>Download service note</button>}
     {log.cle_signed_at ? <div style={actions}>
       <button type="button" disabled={busy || readOnly} onClick={() => download(true)}>Download signed mileage log</button>

@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
-import { PDFDocument, PDFName, PDFRawStream, decodePDFRawStream } from "pdf-lib";
+import { PDFDocument, PDFName, PDFPage, PDFRawStream, decodePDFRawStream } from "pdf-lib";
 import { deflateSync, crc32 } from "node:zlib";
-import { applyRememberedDistance, reverseTripDistance, isPastMileageWindow, mileageService, normalizeDraftTrips, validateTrips, wholeMiles } from "../lib/mileage.mjs";
+import { applyRememberedDistance, reverseTripDistance, isPastMileageWindow, mileageService, noteMileageDates, normalizeDraftTrips, validateTrips, wholeMiles } from "../lib/mileage.mjs";
+import { blocks, ihcs } from "./fixtures/continuous-service-blocks.mjs";
 import { normalizeMileageSignature, validMileageSignature } from "../lib/mileage-signature.mjs";
 import { mileagePdf } from "../lib/mileage-pdf.mjs";
 import { prepareCleMileagePdf, prepareWorkerMileagePdf, verifyMileageDelivery } from "../lib/mileage-delivery-proof.mjs";
@@ -146,6 +147,49 @@ const complete = {
   trips: validateTrips([trip], goals).trips,
 };
 const changeTrip = value => [{ ...complete.trips[0], ...value }];
+test("mileage date choices only include days with eligible service, even at midnight", () => {
+  assert.deepEqual(noteMileageDates(blocks), ["2026-11-13", "2026-11-14"]);
+  assert.deepEqual(noteMileageDates(blocks.slice(0, 2)), ["2026-11-13"]);
+  assert.deepEqual(noteMileageDates(blocks.slice(1)), ["2026-11-14"]);
+  assert.deepEqual(noteMileageDates([blocks[1]]), []);
+  assert.deepEqual(noteMileageDates([{ ...blocks[1], service: ihcs, endTime: "00:00" }]), ["2026-11-13"]);
+  assert.deepEqual(noteMileageDates([{ ...blocks[1], service: ihcs, endTime: "23:01" }]), []);
+  assert.deepEqual(normalizeDraftTrips([{ ...trip, serviceDate: "2026-11-14" }])[0].serviceDate, "2026-11-14");
+});
+
+test("a two-date log prints separate row dates and seals them with both signatures", async () => {
+  const log = {
+    ...complete, source: "worker", service_date: "2026-11-13",
+    worker_signed_at: "2026-11-14T15:00:00Z", cle_signed_at: "2026-11-14T18:00:00Z",
+    trips: [
+      { ...complete.trips[0], serviceDate: "2026-11-13" },
+      { ...complete.trips[0], origin: trip.destination, destination: trip.origin, serviceDate: "2026-11-14" },
+    ],
+  };
+  const draw = PDFPage.prototype.drawText;
+  const dates = [];
+  let prepared;
+  try {
+    PDFPage.prototype.drawText = function (value, options) {
+      if (["11/13/2026", "11/14/2026"].includes(value)) dates.push([value, options.y]);
+      return draw.call(this, value, options);
+    };
+    prepared = await prepareWorkerMileagePdf(log);
+  } finally {
+    PDFPage.prototype.drawText = draw;
+  }
+  assert.deepEqual(dates.slice(0, 2).map(([value]) => value), ["11/13/2026", "11/14/2026"]);
+  assert.ok(dates[0][1] > dates[1][1]);
+  const signed = { ...log, ...prepared };
+  assert.equal(await verifyMileageDelivery(signed), null);
+  assert.match(await verifyMileageDelivery({ ...signed, trips: [log.trips[0], { ...log.trips[1], serviceDate: "2026-11-13" }] }), /does not match/);
+  await assert.rejects(prepareWorkerMileagePdf({ ...log, worker_signed_at: "2026-11-13T22:00:00Z" }), /on or before both signatures/);
+  await assert.rejects(prepareWorkerMileagePdf({ ...log, trips: [{ ...log.trips[0], serviceDate: "" }, log.trips[1]] }), /trip date/i);
+  if (process.env.DREAMNOTE_DATED_MILEAGE_PDF) {
+    await writeFile(process.env.DREAMNOTE_DATED_MILEAGE_PDF, Buffer.from(prepared.signed_pdf, "base64"));
+  }
+});
+
 test("an incomplete, unreadable, or mismatched form cannot be prepared or verified", async () => {
   const sealed = { ...complete, ...await prepareWorkerMileagePdf(complete) };
   assert.equal(await verifyMileageDelivery(sealed), null);

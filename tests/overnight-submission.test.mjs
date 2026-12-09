@@ -155,7 +155,6 @@ test("submission rejects opt-out, an invalid break, mileage, and unavailable or 
   for (const [results, input, status, reason] of [
     [mixedSetup(false), {}, 403, /not enabled/],
     [mixedSetup(), { serviceSegments: [blocks[0], { ...blocks[1], startTime: "23:10" }] }, 400, /break/],
-    [mixedSetup(), { mileage: {} }, 400, /standalone mileage/],
     [[...mixedSetup(), { data: [] }, { data: [{ id: "goal", applicable_service_ids: ["other"] }] }],
       { selectedGoals: ["goal"] }, 400, /not available/],
     [[...mixedSetup(), { data: [] }, { data: [{ id: "goal", participant_service_id: "companion", requires_detail: true }] }],
@@ -166,6 +165,28 @@ test("submission rejects opt-out, an invalid break, mileage, and unavailable or 
     assert.equal(response.status, status);
     assert.match((await response.json()).error, reason);
     assert.ok(!calls.some(([, method]) => ["insert", "update"].includes(method)));
+  }
+});
+
+test("mixed overnight mileage attaches one batch with each verified day", async () => {
+  process.env.DREAMNOTE_MILEAGE_ENABLED = "true";
+  globalThis.overnightTestTime = "2026-11-14T20:00:00Z";
+  const goal = { id: "goal", goal_label: "Community participation", participant_service_id: "ihcs" };
+  const ready = [...mixedSetup(), { data: [] }, { data: [goal] }];
+  const calls = mockDb([...ready, { data: { enabled: true } }, { data: { worker_id: "worker" } },
+    { data: { id: "note" } }, {}, {}, { data: { id: "note" } }]);
+  const drive = mileageInput.mileage.trips[0];
+  const payload = { ...mileageInput, serviceSegments: blocks };
+  const mileage = { attested: true, trips: ["2026-11-13", "2026-11-14"].map(serviceDate => ({ ...drive, serviceDate })) };
+  assert.equal((await submit({ ...payload, mileage })).status, 201);
+  assert.equal(calls.filter(([kind]) => kind === "rpc").length, 1);
+  assert.deepEqual(calls.find(([kind]) => kind === "rpc")[2].p_trips.map(trip => trip.serviceDate), ["2026-11-13", "2026-11-14"]);
+  for (const trips of [[drive], [{ ...drive, serviceDate: "2026-11-12" }]]) {
+    const rejected = mockDb([...ready]);
+    const result = await submit({ ...payload, mileage: { attested: true, trips } });
+    assert.equal(result.status, 400);
+    assert.match((await result.json()).error, /choose the date/i);
+    assert.ok(!rejected.some(([table, method]) => table === "rpc" || method === "insert"));
   }
 });
 

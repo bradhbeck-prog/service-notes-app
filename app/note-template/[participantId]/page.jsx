@@ -10,8 +10,8 @@ import { easternShiftDefaults, suggestedEndDate } from "../../../lib/shift-dates
 import { noteGoalGroups } from "../../../lib/goal-category-order.mjs";
 import { MileageTrips, readAdminMileageView } from "../../components/Mileage";
 import { WorkerMileage } from "../../components/WorkerMileage";
-import { mileageService, MILEAGE_ATTESTATION } from "../../../lib/mileage.mjs";
-import { MAX_SERVICE_BLOCKS, eligibleContinuousServices, goalAppliesToServices, nextServiceBlock } from "../../../lib/continuous-service-notes.mjs";
+import { noteMileageDates, MILEAGE_ATTESTATION } from "../../../lib/mileage.mjs";
+import { MAX_SERVICE_BLOCKS, eligibleContinuousServices, goalAppliesToServices, nextServiceBlock, serviceBlock } from "../../../lib/continuous-service-notes.mjs";
 
 const DEFAULT_PROMPT_LEVELS = [
   "Independent",
@@ -158,8 +158,11 @@ export default function NoteTemplatePreviewPage() {
   const mileageReady = viewerRole === "admin" && Boolean(workerId) && mileageView?.ready === true;
   const hasMileage = mileageReady && mileageTrips.length > 0;
   const multipleBlocks = additionalBlocks.length > 0;
-  const canAddMileage = !multipleBlocks && mileageReady && mileageService(service) && Boolean(shiftDate)
-    && shiftDate === (endDateOverride ?? suggestedEndDate(shiftDate, timeIn, timeOut));
+  const mileageDates = noteMileageDates([
+    serviceBlock({ service, startDate: shiftDate, startTime: timeIn, endDate: endDateOverride, endTime: timeOut, location }),
+    ...additionalBlocks.map(serviceBlock),
+  ]);
+  const canAddMileage = mileageReady && mileageDates.length > 0;
 
   const activeServices = participant?.participant_services?.filter((s) => s.active) || [];
   const continuousServices = eligibleContinuousServices(activeServices);
@@ -524,7 +527,7 @@ export default function NoteTemplatePreviewPage() {
             </div>
 
             {mileageReady && <MileageTrips participantId={participantId} shiftDate={shiftDate} settings={mileageView.settings}
-              eligible={canAddMileage} trips={mileageTrips} goals={visibleGoals.filter(goal => selectedGoals.includes(String(goal.id)))}
+              eligible={canAddMileage} trips={mileageTrips} tripDates={mileageDates} goals={visibleGoals.filter(goal => selectedGoals.includes(String(goal.id)))}
               onChange={setMileageTrips} />}
             <div style={{ marginTop: 10 }}>
               <label style={{ display: "block", marginBottom: 6, fontWeight: 600 }}>

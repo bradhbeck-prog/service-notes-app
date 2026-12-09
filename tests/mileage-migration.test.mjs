@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
+import { blocks, ihcs } from "./fixtures/continuous-service-blocks.mjs";
 
 // Optional isolated migration test. Never points at a hosted database.
 test("mileage migration finalizes one log atomically and keeps billing records private", {
@@ -24,6 +25,7 @@ test("mileage migration finalizes one log atomically and keeps billing records p
         id uuid primary key, participant_id uuid references participants, worker_id uuid references workers,
         signature_attested boolean, signed_at timestamptz, signed_by_user_id uuid, status text,
         date_completed date, shift_date date, shift_end_date date,
+        time_in time, time_out time,
         late_submission_reason text, service text, worker_signature_mode text, worker_drawn_signature text
       );
       grant select, insert, update, delete on all tables in schema public to service_role;
@@ -35,6 +37,10 @@ test("mileage migration finalizes one log atomically and keeps billing records p
         values ('${note}', '${participant}', '${worker}', 'draft', '2026-11-29', '2026-11-29', 'Day Respite', 'draw', 'drawn-test');
     `);
     await db.exec(await readFile(new URL("../outputs/DreamNote-Transportation-Mileage.sql", import.meta.url), "utf8"));
+    for (const file of ["DreamNote-Continuous-Service-Notes.sql", "DreamNote-Dated-Note-Mileage.sql"]) {
+      await db.exec(await readFile(new URL(`../outputs/${file}`, import.meta.url), "utf8"));
+    }
+    await db.exec("update service_notes set time_in='09:00', time_out='14:00'");
     await db.exec(`
       insert into mileage_participants(participant_id, first_name, last_name, ppl_id, home_address, enabled)
         values ('${participant}', 'Jordan', 'Sample', 'P001', '10 Example Rd', true);
@@ -112,6 +118,23 @@ test("mileage migration finalizes one log atomically and keeps billing records p
     assert.equal((await routes(participant, "Stop 12", "123 Home Rd")).rows[0].distance, "6");
     assert.equal((await routes(wrongParticipant, "123 Home Rd")).rows.length, 0);
     assert.equal((await routes(participant, "123 Home Rd", "", id(999))).rows.length, 0);
+
+    const nightNote = id(44);
+    await db.query("update participants set continuous_notes_enabled = true where id = $1", [participant]);
+    await db.query(`insert into service_notes (id, participant_id, worker_id, status, shift_date, shift_end_date,
+      time_in, time_out, service, service_segments, worker_signature_mode, worker_drawn_signature)
+      values ($1, $2, $3, 'draft', '2026-11-13', '2026-11-14', '21:00', '09:00', $4, $5, 'draw', 'drawn-test')`,
+      [nightNote, participant, worker, ihcs, JSON.stringify(blocks)]);
+    const submitNight = trips => db.query("select * from dreamnote_submit_note_with_mileage($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+      [nightNote, participant, worker, user, "2026-11-14", "2026-11-14T20:30:00Z", null, "drawn-test", JSON.stringify(trips)]);
+    const [leg] = JSON.parse(draftTrips);
+    await assert.rejects(submitNight([leg]), /trip date/i);
+    await assert.rejects(submitNight([{ ...leg, serviceDate: "2026-11-15" }]), /trip date/i);
+    assert.equal((await db.query("select * from mileage_logs where note_id = $1", [nightNote])).rows.length, 0);
+    const dated = [{ ...leg, serviceDate: "2026-11-14" }, { ...leg, serviceDate: "2026-11-13" }];
+    assert.equal((await submitNight(dated)).rows[0].id, nightNote);
+    const nightLogs = (await db.query("select service_date::text, trips from mileage_logs where note_id = $1", [nightNote])).rows;
+    assert.deepEqual(nightLogs, [{ service_date: "2026-11-13", trips: dated }]);
     await db.query("update mileage_participants set enabled = false where participant_id = $1", [participant]);
     assert.equal((await routes(participant, "123 Home Rd")).rows.length, 0);
 

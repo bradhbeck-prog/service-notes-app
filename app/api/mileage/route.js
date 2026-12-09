@@ -121,7 +121,7 @@ export async function GET(request) {
     const workerClaim = query.get("source") === workerClaimSource;
     if (workerClaim && !workerMileageToolsEnabled()) return bad("Mileage log not found.", 404);
     let lookup = db.from(solo ? "mileage_cle_logs" : workerClaim ? "mileage_worker_claims" : "mileage_logs")
-      .select("service_date,participant_identity,signed_pdf")
+      .select("service_date,participant_identity,trips,signed_pdf")
       .eq("participant_id", id).eq(solo || workerClaim ? "id" : "note_id", noteId);
     if (solo) lookup = lookup.eq("cle_signed_by", ctx.user.id);
     const { data, error } = await lookup.maybeSingle();
