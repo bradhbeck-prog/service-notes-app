@@ -555,7 +555,7 @@ export default function AdminDashboard() {
           }} />
         </div>
           <div className="dn-stats" style={{ margin: "20px 0" }}><Summary value={assignedWorkers.length} label="Assigned workers" /><Summary value={(participant.participant_goals || []).filter((g) => g.active).length} label="Active goals" /><Summary value={(participant.participant_services || []).filter((s) => s.active).length || (participant.service_name ? 1 : 0)} label="Services" /></div>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}><Link href="#goals" style={button}>Manage Goals</Link><Link href={`/admin/cle-preview/${participant.id}`} style={secondary}>Preview CLE Portal</Link><Link href={`/note-template/${participant.id}?returnTo=${encodeURIComponent("/admin")}`} style={secondary}>View Blank Note</Link>{participant.cle_email && <button type="button" onClick={sendCleAccess} disabled={sendingCleAccess} style={{ ...secondary, opacity: sendingCleAccess ? .6 : 1 }}>{sendingCleAccess ? "Preparing CLE link…" : participant.cle_auth_user_id ? "Send CLE Password Help" : "Send CLE Setup Link"}</button>}</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}><Link href="#goals" style={button}>Manage Goals</Link><Link href={`/admin/cle-preview/${participant.id}`} style={secondary}>View as CLE</Link><Link href={`/note-template/${participant.id}?returnTo=${encodeURIComponent("/admin")}`} style={secondary}>View Blank Note</Link>{participant.cle_email && <button type="button" onClick={sendCleAccess} disabled={sendingCleAccess} style={{ ...secondary, opacity: sendingCleAccess ? .6 : 1 }}>{sendingCleAccess ? "Preparing CLE link…" : participant.cle_auth_user_id ? "Send CLE Password Help" : "Send CLE Setup Link"}</button>}</div>
         </section>
         <details open style={{ ...card, marginTop: 18 }}>
           <summary style={summaryStyle}>Services</summary>
@@ -611,7 +611,7 @@ export default function AdminDashboard() {
               <label style={{ ...checkLabel, marginBottom: 0 }}><input type="checkbox" checked={goalDraft.showInWorkerMileage}
                 aria-describedby="goal-mileage-explanation"
                 onChange={(e) => setGoalDraft({ ...goalDraft, showInWorkerMileage: e.target.checked })} /> Show in standalone mileage logs</label>
-              <small id="goal-mileage-explanation" style={{ color: C.muted }}>Controls whether workers can pick this goal as a trip purpose on a mileage-only log. Service notes are unchanged.</small>
+              <small id="goal-mileage-explanation" style={{ color: C.muted }}>Controls whether workers and CLEs can pick this goal as a trip purpose on a mileage-only log. Service notes are unchanged.</small>
             </div>}
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}><button type="submit" disabled={savingGoal || servicesDirty} style={{ ...button, opacity: savingGoal || servicesDirty ? .6 : 1 }}>{savingGoal ? "Saving…" : editingGoalId ? "Save Changes" : "Add Goal"}</button>{editingGoalId && <button type="button" onClick={clearGoalDraft} style={secondary}>Cancel</button>}</div>
           </form>
@@ -646,7 +646,16 @@ export default function AdminDashboard() {
             {coordinatorSetupLink && <div style={{ marginTop: 14 }}><strong>Backup link</strong><textarea readOnly value={coordinatorSetupLink} rows={3} style={{ ...input, marginTop: 6 }} /><button type="button" onClick={() => navigator.clipboard.writeText(coordinatorSetupLink)} style={{ ...secondary, marginTop: 7 }}>Copy Link</button></div>}
           </form>
         </details>
-        <details style={{ ...card, marginTop: 18 }}><summary style={summaryStyle}>Assigned Workers</summary>{assignedWorkers.length ? assignedWorkers.map((w) => <div key={w.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, padding: "13px 0", borderBottom: `1px solid ${C.border}` }}><div><strong>{w.name}</strong><div style={{ color: C.muted }}>{w.email || "No email account linked"}</div><div style={{ color: w.auth_user_id ? C.teal : "#9b6500", fontSize: 13, fontWeight: 700, marginTop: 3 }}>{w.auth_user_id ? "Email/password account linked" : "Setup not completed"}</div></div>{w.email && <button onClick={() => w.auth_user_id ? resetPassword(w) : resendSetup(w)} disabled={resettingId === w.id} style={secondary}>{resettingId === w.id ? "Preparing link…" : w.auth_user_id ? "Send Password Help" : "Send Setup Link"}</button>}</div>) : <p style={{ color: C.muted }}>No workers assigned.</p>}<button onClick={() => { setTab("workers"); setNewWorker((current) => ({ ...current, participantId: participant.id })); }} style={{ ...button, marginTop: 14 }}>Add a Worker</button></details>
+        <details style={{ ...card, marginTop: 18 }}><summary style={summaryStyle}>Assigned Workers</summary>
+          {assignedWorkers.length ? assignedWorkers.map((w) => <div key={w.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, padding: "13px 0", borderBottom: `1px solid ${C.border}` }}>
+            <div><strong>{w.name}</strong><div style={{ color: C.muted }}>{w.email || "No email account linked"}</div><div style={{ color: w.auth_user_id ? C.teal : "#9b6500", fontSize: 13, fontWeight: 700, marginTop: 3 }}>{w.auth_user_id ? "Email/password account linked" : "Setup not completed"}</div></div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <Link href={`/note-template/${participant.id}?workerId=${encodeURIComponent(w.id)}&returnTo=%2Fadmin`} style={secondary}>View as worker</Link>
+              {w.email && <button onClick={() => w.auth_user_id ? resetPassword(w) : resendSetup(w)} disabled={resettingId === w.id} style={secondary}>{resettingId === w.id ? "Preparing link…" : w.auth_user_id ? "Send Password Help" : "Send Setup Link"}</button>}
+            </div>
+          </div>) : <p style={{ color: C.muted }}>No workers assigned.</p>}
+          <button onClick={() => { setTab("workers"); setNewWorker((current) => ({ ...current, participantId: participant.id })); }} style={{ ...button, marginTop: 14 }}>Add a Worker</button>
+        </details>
         <MileageAdmin key={participant.id} participantId={participant.id} participantName={participant.name} workers={assignedWorkers} />
         <details style={{ ...card, marginTop: 18 }}>
           <summary style={summaryStyle}>Outcomes</summary>

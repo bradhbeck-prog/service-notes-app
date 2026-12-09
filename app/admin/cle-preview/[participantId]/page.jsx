@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { supabase } from "../../../../lib/supabase";
 import { CleNoteCorrections } from "../../../components/NoteCorrections";
 import { RecentNoteSettings } from "../../../components/RecentNotes";
+import { MileageCle } from "../../../components/Mileage";
 import { managementGoalGroups } from "../../../../lib/goal-category-order.mjs";
 
 const DELIVERY_OPTIONS = [
@@ -464,6 +465,7 @@ export default function AdminClePreviewPage() {
             <p style={{ marginBottom: 0, color: "var(--dn-alert, #92400e)", fontSize: 14, fontWeight: 700 }}>Controls are disabled only because this is the Admin preview.</p>
           </section>
 
+          <MileageCle key={participant.id} participantId={participant.id} readOnly style={{ ...cardStyle, order: 6 }} />
           <section style={{ ...cardStyle, order: 6 }}>
             <h2 style={{ marginTop: 0, marginBottom: 8 }}>Assigned Workers</h2>
             <RecentNoteSettings participantId={participant.id} readOnly />
@@ -491,7 +493,13 @@ export default function AdminClePreviewPage() {
                           {worker.email ? `${worker.email} · ` : ""}Last submitted note: {formatDate(worker.last_note_date)}
                         </div>
                       </div>
-                      <button type="button" disabled style={{ ...disabledButtonStyle, borderColor: "#fecaca", color: "var(--dn-error, #991b1b)" }}>Remove Access</button>
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                        <button type="button" onClick={() => {
+                          const params = new URLSearchParams({ workerId: worker.id, returnTo: `/admin/cle-preview/${participant.id}` });
+                          window.location.href = `/note-template/${participant.id}?${params}`;
+                        }}>View as worker</button>
+                        <button type="button" disabled style={{ ...disabledButtonStyle, borderColor: "#fecaca", color: "var(--dn-error, #991b1b)" }}>Remove Access</button>
+                      </div>
                     </div>
                   </div>
                 ))}

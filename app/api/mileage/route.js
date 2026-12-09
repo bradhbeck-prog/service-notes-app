@@ -7,7 +7,7 @@ import { deliverMileage, mileageDeliveryTables, mileageFilename, mileagePplEmail
 import { loadCleAccountName } from "../../../lib/cle-account-name.mjs";
 import { calendarDay, easternShiftDefaults } from "../../../lib/shift-dates.mjs";
 import { googleMileageAllowed, googleMileageThrottle, googlePublicQuery, searchGoogleMileage, viewGoogleMileageAddress } from "../../../lib/google-mileage-lookup.mjs";
-import { listPersonalMileageRoutes, workerMileageToolsEnabled } from "../../../lib/mileage-worker-tools.mjs";
+import { listPersonalMileageRoutes, listStandaloneMileageGoals, workerMileageToolsEnabled } from "../../../lib/mileage-worker-tools.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -158,8 +158,7 @@ export async function GET(request) {
   logs.sort((a, b) => b.service_date.localeCompare(a.service_date));
   let standalone = null;
   if (config.data && signer.pplId) {
-    const goals = await db.from("participant_goals").select("id,goal_label").eq("participant_id", id)
-      .eq("active", true).order("goal_label");
+    const goals = await listStandaloneMileageGoals(ctx);
     if (goals.error) return unavailable();
     standalone = { home: config.data.home_address, goals: goals.data || [], googleLookup: googleMileageAllowed("cle", ctx) };
   }
@@ -415,7 +414,7 @@ async function submitCleLog(ctx, body) {
   const [setup, signer, goals] = await Promise.all([
     db.from("mileage_participants").select("first_name,last_name,ppl_id").eq("participant_id", id).maybeSingle(),
     loadCleAccountName(db, participant, true),
-    db.from("participant_goals").select("id,goal_label").eq("participant_id", id).eq("active", true),
+    listStandaloneMileageGoals(ctx),
   ]);
   if (setup.error || signer.error || goals.error) return unavailable();
   if (!setup.data || !signer.pplId) return bad("Ask your administrator to save the participant’s mileage details and your CLE name and PPL ID.", 409);

@@ -5,8 +5,11 @@ import { useParams, useSearchParams } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
 import ShiftDates from "../../components/ShiftDates";
 import NoteActions from "../../components/NoteActions";
-import { easternShiftDefaults } from "../../../lib/shift-dates.mjs";
+import { easternShiftDefaults, suggestedEndDate } from "../../../lib/shift-dates.mjs";
 import { noteGoalGroups } from "../../../lib/goal-category-order.mjs";
+import { MileageTrips, readAdminMileageView } from "../../components/Mileage";
+import { WorkerMileage } from "../../components/WorkerMileage";
+import { mileageService, MILEAGE_ATTESTATION } from "../../../lib/mileage.mjs";
 
 const DEFAULT_PROMPT_LEVELS = [
   "Independent",
@@ -81,6 +84,7 @@ export default function NoteTemplatePreviewPage() {
   const params = useParams();
   const searchParams = useSearchParams();
   const participantId = params?.participantId;
+  const workerId = searchParams.get("workerId");
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState("");
   const [participant, setParticipant] = useState(null);
@@ -96,6 +100,9 @@ export default function NoteTemplatePreviewPage() {
   const [signatureMode, setSignatureMode] = useState("typed");
   const [signatureFont, setSignatureFont] = useState("Pacifico");
   const [signatureAttested, setSignatureAttested] = useState(false);
+  const [mileageView, setMileageView] = useState(null);
+  const [mileageTrips, setMileageTrips] = useState([]);
+  const [showWorkerMileage, setShowWorkerMileage] = useState(false);
 
   useEffect(() => {
     async function loadTemplate() {
@@ -134,6 +141,20 @@ export default function NoteTemplatePreviewPage() {
 
     if (participantId) loadTemplate();
   }, [participantId]);
+
+  useEffect(() => {
+    setMileageView(null); setMileageTrips([]); setShowWorkerMileage(false);
+    if (viewerRole !== "admin" || !workerId || !participantId) return;
+    const controller = new AbortController();
+    readAdminMileageView(participantId, { view: "worker", workerId, signal: controller.signal })
+      .then(result => { if (!controller.signal.aborted) setMileageView(result); })
+      .catch(error => { if (!controller.signal.aborted) setMileageView({ error: error.message }); });
+    return () => controller.abort();
+  }, [viewerRole, participantId, workerId]);
+  const mileageReady = viewerRole === "admin" && Boolean(workerId) && mileageView?.ready === true;
+  const hasMileage = mileageReady && mileageTrips.length > 0;
+  const canAddMileage = mileageReady && mileageService(service) && Boolean(shiftDate)
+    && shiftDate === (endDateOverride ?? suggestedEndDate(shiftDate, timeIn, timeOut));
 
   const activeServices = participant?.participant_services?.filter((s) => s.active) || [];
   const selectedServiceRow =
@@ -197,6 +218,10 @@ export default function NoteTemplatePreviewPage() {
       </main>
     );
   }
+  if (participant && mileageReady && mileageView.standalone && showWorkerMileage) {
+    return <WorkerMileage key={workerId} participant={participant} previewSettings={mileageView.settings}
+      onBack={() => setShowWorkerMileage(false)} />;
+  }
 
   return (
     <main
@@ -228,8 +253,8 @@ export default function NoteTemplatePreviewPage() {
           fontWeight: 700,
         }}
       >
-        Read-only worker note template preview. You can click around to see goal prompts and
-        required fields, but nothing can be submitted from this page.
+        {viewerRole === "admin" && workerId ? "Read-only worker view. Try the note and mileage controls. Nothing can be signed, saved to an account, or sent from here."
+          : "Read-only worker note template preview. You can view goal prompts and required fields, but nothing can be submitted here."}
       </div>
 
       <div
@@ -244,9 +269,13 @@ export default function NoteTemplatePreviewPage() {
       >
         <h1 style={{ margin: 0 }}>Service Note</h1>
         <p style={{ marginBottom: 0, color: "var(--dn-muted, #4b5563)" }}>
-          {viewerRole === "admin" ? "Admin preview" : "CLE preview"}
+          {mileageView?.workerName ? `Viewing as ${mileageView.workerName}` : viewerRole === "admin" ? "Admin preview" : "CLE preview"}
         </p>
       </div>
+      {viewerRole === "admin" && workerId && <div style={{ marginBottom: 14 }}>
+        {mileageReady && mileageView.standalone ? <button type="button" onClick={() => setShowWorkerMileage(true)}>Mileage · past shifts and saved routes</button>
+          : <p role="status">{mileageView?.error || (mileageView ? "Standalone mileage isn’t available for this assignment." : "Checking worker mileage access…")}</p>}
+      </div>}
 
       {message ? (
         <section style={cardStyle}>
@@ -256,7 +285,7 @@ export default function NoteTemplatePreviewPage() {
 
       {participant ? (
         <>
-          <p>Support Service Professional: Worker Name</p>
+          <p>Support Service Professional: {mileageView?.workerName || "Worker Name"}</p>
           <p>Person Receiving Services: {participant.name}</p>
 
           <div className="dn-note-fields" style={{ display: "grid", gap: 16, marginTop: 20, ...cardStyle }}>
@@ -478,11 +507,15 @@ export default function NoteTemplatePreviewPage() {
               />
             </div>
 
+            {mileageReady && <MileageTrips participantId={participantId} shiftDate={shiftDate} settings={mileageView.settings}
+              eligible={canAddMileage} trips={mileageTrips} goals={visibleGoals.filter(goal => selectedGoals.includes(String(goal.id)))}
+              onChange={setMileageTrips} />}
             <div style={{ marginTop: 10 }}>
               <label style={{ display: "block", marginBottom: 6, fontWeight: 600 }}>
                 <span className="dn-note-section-title"><span className="dn-step dn-step-teal" aria-hidden="true">04</span>Signature</span>
-                Signature Type
+                {hasMileage ? "A drawn signature is required when you include mileage." : "Signature Type"}
               </label>
+              {!hasMileage && <>
               <label style={{ display: "block", marginBottom: 6, fontWeight: 600 }}>
                 <input
                   type="radio"
@@ -505,9 +538,10 @@ export default function NoteTemplatePreviewPage() {
                 />
                 Draw Signature
               </label>
+              </>}
             </div>
 
-            {signatureMode === "typed" ? (
+            {!hasMileage && signatureMode === "typed" ? (
               <>
                 <div style={{ marginTop: "1rem" }}>
                   <label
@@ -590,6 +624,7 @@ export default function NoteTemplatePreviewPage() {
               </span>
             </label>
 
+            {hasMileage && <p><label><input type="checkbox" disabled /> {MILEAGE_ATTESTATION}</label></p>}
             <NoteActions preview />
           </div>
 
