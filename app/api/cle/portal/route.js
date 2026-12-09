@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { noteServiceLabel } from "../../../../lib/continuous-service-notes.mjs";
+import { uuid } from "../../../../lib/mileage.mjs";
 
 export const runtime = "nodejs";
 
@@ -67,7 +68,9 @@ export async function GET(request) {
     return json({ error: "Your login session is invalid or expired." }, 401);
   }
 
-  const { data: participant, error: participantError } = await admin
+  const participantId = new URL(request.url).searchParams.get("participantId");
+  if (participantId !== null && !uuid(participantId)) return json({ error: "This mileage review link is invalid." }, 400);
+  let lookup = admin
     .from("participants")
     .select(`
       id, name, cle_email, note_delivery_preference, note_delivery_preferences, prompt_levels, active, goal_category_order,
@@ -79,9 +82,9 @@ export async function GET(request) {
       participant_outcomes (id, outcome_phrase, outcome_statement, outcome_action_plan)
     `)
     .eq("active", true)
-    .eq("cle_auth_user_id", user.id)
-    .limit(1)
-    .maybeSingle();
+    .eq("cle_auth_user_id", user.id);
+  if (participantId) lookup = lookup.eq("id", participantId);
+  const { data: participant, error: participantError } = await lookup.limit(1).maybeSingle();
 
   if (participantError || !participant) {
     return json({ error: "No active CLE participant is linked to this login." }, 403);

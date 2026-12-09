@@ -28,9 +28,15 @@ After the earlier mileage migrations, apply DreamNote-Worker-Mileage-Tools.sql a
 
 1. Apply DreamNote-Automatic-Mileage-Delivery.sql and DreamNote-Coordinator-Supervisors.sql before deploying the corresponding release. Existing coordinator assignments retain their access to submitted service notes, with no mileage permission by default.
 2. Turn on `DREAMNOTE_PPL_MILEAGE_EMAIL` and deliberately enable automatic email in **Transportation mileage setup** for each real enrolled participant. Leave samples and test records off. Enabling either switch does not queue earlier logs. New worker logs (linked or standalone) need both signatures. A CLE’s own log needs the CLE signature alone.
-3. The default **Sign & email to PPL** emails a verified signed PDF, copies the verified CLE address, and records whether the email provider accepted it. **Sign and save without sending** creates the signed, downloadable PDF without starting an email. Don’t submit through a second channel if the log is marked as sent or the send is unconfirmed. Retry an unconfirmed send only from the same signing account within the existing deduplication window. Do not use live PPL email to test fictional claims.
+3. When PPL emailing is configured, **Sign & email to PPL** is the only signing action. It emails a verified signed PDF, copies the verified CLE address, and records whether the email provider accepted it. When emailing is off, the portal instead explains how to download and submit the PDF manually. Don’t submit through a second channel if the log is marked as sent or the send is unconfirmed. Retry an unconfirmed send only from the same signing account within the existing deduplication window. Do not use live PPL email to test fictional claims.
 4. Assign a coordinator or supervisor explicitly for each participant. Give signed mileage access only if authorized to share those PDFs. It is read-only and does not include unsigned logs, drafts, approval, or automatic access to the rest of the organization.
 
 ## Shared worker-created routes
 
 Apply DreamNote-Shared-Worker-Mileage-Routes.sql before deploying worker route sharing. A new route is saved to this participant’s shared **Known routes** for eligible assigned workers and the CLE. Only the creator or an administrator can edit or remove it. Older private routes stay private until their creator chooses **Share with team**. No routes are bulk-published, and existing signed logs never change.
+
+## CLE review notices and address lookup
+
+New linked and standalone worker submissions notify the linked, verified CLE through the existing email sender. This is separate from service-note delivery preferences. No old logs are emailed or resubmitted. The link preserves the intended log through sign-in; the portal still verifies the signed-in CLE owns the participant. If the notification cannot be confirmed, the worker sees that the saved log is awaiting review and should contact the CLE, not resubmit.
+
+The existing Google pilot can look up public pickup and destination addresses directly under either field. Search starts only after the worker opens the lookup and types there. No lookup results enter the note PDF, the address fields, or reusable routes automatically.

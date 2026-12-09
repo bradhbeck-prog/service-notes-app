@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { supabase } from "../../lib/supabase";
+import { mileageReviewPath, mileageReviewTarget } from "../../lib/mileage-review-link.mjs";
 
 export default function LoginPage() {
   const [email, setEmail] = useState("");
@@ -14,7 +15,8 @@ export default function LoginPage() {
     const params = new URLSearchParams(window.location.search);
     if (params.get("password") === "updated") {
       setMessage("Password updated. Sign in with your new password.");
-      window.history.replaceState({}, document.title, window.location.pathname);
+      params.delete("password");
+      window.history.replaceState({}, document.title, window.location.pathname + (params.size ? "?" + params : ""));
     }
   }, []);
 
@@ -65,6 +67,11 @@ async function handleLogin(e) {
   }
 
   const user = loginData.user;
+  const review = mileageReviewTarget(new URLSearchParams(window.location.search));
+  if (review) {
+    window.location.href = mileageReviewPath(review);
+    return;
+  }
 
   const { data: adminMembership, error: membershipError } = await supabase
     .from("workspace_memberships")

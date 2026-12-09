@@ -6,7 +6,7 @@ const file = new URL("../app/api/worker/submit-note/route.js", import.meta.url);
 const source = (await readFile(file, "utf8"))
   .replace('import { createClient } from "@supabase/supabase-js";', "const createClient = () => globalThis.overnightTestDb;")
   .replace("const submittedAt = new Date();", "const submittedAt = new Date(globalThis.overnightTestTime);")
-  .replace('import { notifyMileageReview } from "../../../../lib/mileage-email.js";', "const notifyMileageReview = async () => {};")
+  .replace(/^import .*mileage-email\.js";$/m, 'const mileageReviewWarning = "Check with your CLE."; const notifyMileageReview = async (...args) => { globalThis.reviewNotices?.push(args.slice(1)); return true; };')
   .replace('import { normalizeMileageSignature } from "../../../../lib/mileage-signature.mjs";', 'const normalizeMileageSignature = value => value === "mock-drawn-ink" ? value : null;')
   .replace('"../../../../lib/mileage.mjs"', JSON.stringify(new URL("../lib/mileage.mjs", import.meta.url).href))
   .replace('"../../../../lib/mileage-pilot.mjs"', JSON.stringify(new URL("../lib/mileage-pilot.mjs", import.meta.url).href))
@@ -178,7 +178,9 @@ test("mixed overnight mileage attaches one batch with each verified day", async 
   const drive = mileageInput.mileage.trips[0];
   const payload = { ...mileageInput, serviceSegments: blocks };
   const mileage = { attested: true, trips: ["2026-11-13", "2026-11-14"].map(serviceDate => ({ ...drive, serviceDate })) };
+  globalThis.reviewNotices = [];
   assert.equal((await submit({ ...payload, mileage })).status, 201);
+  assert.deepEqual(globalThis.reviewNotices, [["participant", "note"]]);
   assert.equal(calls.filter(([kind]) => kind === "rpc").length, 1);
   assert.deepEqual(calls.find(([kind]) => kind === "rpc")[2].p_trips.map(trip => trip.serviceDate), ["2026-11-13", "2026-11-14"]);
   for (const trips of [[drive], [{ ...drive, serviceDate: "2026-11-12" }]]) {
@@ -188,6 +190,8 @@ test("mixed overnight mileage attaches one batch with each verified day", async 
     assert.match((await result.json()).error, /choose the date/i);
     assert.ok(!rejected.some(([table, method]) => table === "rpc" || method === "insert"));
   }
+  assert.equal(globalThis.reviewNotices.length, 1);
+  delete globalThis.reviewNotices;
 });
 
 test("combined notes reject overlaps across midnight and use the final end date for lateness", async () => {

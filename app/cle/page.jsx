@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { supabase } from "../../lib/supabase";
 import { noteCoversDate, noteServiceNames } from "../../lib/continuous-service-notes.mjs";
+import { mileageReviewPath, mileageReviewTarget } from "../../lib/mileage-review-link.mjs";
 import { CleNoteCorrections } from "../components/NoteCorrections";
 import { RecentNoteSettings } from "../components/RecentNotes";
 import { MileageCle } from "../components/Mileage";
@@ -102,6 +103,7 @@ export default function ClePortalPage() {
   const [savingGoal, setSavingGoal] = useState(false);
   const [renamingCategory, setRenamingCategory] = useState("");
   const [categoryRenameDraft, setCategoryRenameDraft] = useState("");
+  const [mileageReview, setMileageReview] = useState(null);
   const [savingCategoryRename, setSavingCategoryRename] = useState(false);
   const [savingCategoryOrder, setSavingCategoryOrder] = useState(false);
   const [selectedPromptLevels, setSelectedPromptLevels] = useState(DEFAULT_PROMPT_LEVELS);
@@ -121,19 +123,25 @@ export default function ClePortalPage() {
   async function loadPortal() {
     setLoading(true);
     setMessage("");
+    const review = mileageReviewTarget(new URLSearchParams(window.location.search));
+    setMileageReview(review);
 
     const {
       data: { session },
     } = await supabase.auth.getSession();
 
     if (!session?.access_token) {
-      window.location.href = "/login";
+      window.location.href = review ? mileageReviewPath(review, "/login") : "/login";
       return;
     }
 
-    const response = await fetch("/api/cle/portal", {
+    const response = await fetch("/api/cle/portal" + (review ? "?participantId=" + encodeURIComponent(review.participantId) : ""), {
       headers: { Authorization: `Bearer ${session.access_token}` },
     });
+    if (response.status === 401 && review) {
+      window.location.href = mileageReviewPath(review, "/login");
+      return;
+    }
 
     const result = await response.json();
 
@@ -990,7 +998,7 @@ export default function ClePortalPage() {
             {!selectedPromptLevels.length && <p style={{ color: "var(--dn-error, #9b2c2c)", fontWeight: 700 }}>At least one prompt level is required.</p>}
           </details>
 
-          <MileageCle key={participant.id} participantId={participant.id} style={{ ...cardStyle, order: 6 }} />
+          <MileageCle key={participant.id} participantId={participant.id} review={mileageReview} style={{ ...cardStyle, order: 6 }} />
           <details style={{ ...cardStyle, order: 7 }}>
             <summary style={{ cursor: "pointer", fontSize: 24, fontWeight: 800 }}>Outcomes</summary>
             <p style={{ color: "var(--dn-muted, #5d6878)" }}>A participant may have more than one outcome.</p>

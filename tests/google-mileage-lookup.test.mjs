@@ -117,7 +117,10 @@ test("the Google lookup has no write path into a mileage trip or signed PDF", as
   const source = await readFile(new URL("../app/components/Mileage.jsx", import.meta.url), "utf8");
   const lookup = source.split("function GoogleDestinationLookup(")[1].split("function MileageTrip(")[0];
   assert.doesNotMatch(lookup, /changeAddress|onChange\(trip|onPick|localStorage|sessionStorage/);
-  assert.match(lookup, /Google results aren’t saved/);
+  assert.match(lookup, /Search results aren’t saved/);
+  assert.match(source, /lookup\("origin", "pickup", pickup\)/);
+  assert.match(source, /lookup\("destination", "destination", destination\)/);
+  assert.match(source, /Find \{label\} address with Google/);
 });
 
 test("the mileage endpoint rejects unauthorized roles and private inputs before contacting Google", async () => {

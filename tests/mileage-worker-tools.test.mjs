@@ -58,6 +58,7 @@ test("standalone submit requires a date, independent goal validation and attesta
     .replace(/^import .*mileage-access\.js";$/m,
       "const mileageAccess = (...args) => globalThis.testMileageWorkerAccess(...args); const json = (body, status) => Response.json(body, { status });")
     .replace(/^import .*mileage-signature\.mjs";$/m, 'const normalizeMileageSignature = value => value === "fixture" ? value : null;')
+    .replace(/^import .*mileage-email\.js";$/m, 'const mileageReviewWarning = "Check with your CLE."; const notifyMileageReview = async (...args) => { globalThis.workerReviewNotices.push(args.slice(1)); return true; };')
     .replace(/from "\.\.\/\.\.\/\.\.\/\.\.\/lib\/([^"]+\.mjs)"/g,
       (_, file) => "from " + JSON.stringify(new URL("../lib/" + file, import.meta.url).href));
   const { GET, POST } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
@@ -67,6 +68,7 @@ test("standalone submit requires a date, independent goal validation and attesta
     attested: true, notAlreadyLogged: true, signature: "fixture", trips: [draft], ...fields,
   }) }));
   try {
+    globalThis.workerReviewNotices = [];
     process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED = "false";
     assert.equal((await post({})).status, 404);
     process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED = "true";
@@ -85,6 +87,7 @@ test("standalone submit requires a date, independent goal validation and attesta
     assert.equal(writes.length, 0);
     assert.equal((await post({ noteId: other, workerId: other })).status, 200);
     assert.equal(writes.length, 1);
+    assert.deepEqual(globalThis.workerReviewNotices, [[participant, claim, "worker-standalone"]]);
     const [[action, args]] = writes;
     assert.equal(action, "dreamnote_create_worker_mileage_claim");
     assert.equal(args.p_worker_id, worker);
@@ -108,6 +111,7 @@ test("standalone submit requires a date, independent goal validation and attesta
     else process.env.DREAMNOTE_WORKER_MILEAGE_TOOLS_ENABLED = original;
     delete globalThis.testMileageWorkerCtx;
     delete globalThis.testMileageWorkerAccess;
+    delete globalThis.workerReviewNotices;
   }
 });
 

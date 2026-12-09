@@ -2,6 +2,7 @@ import { mileageAccess, mileageJson as json } from "../../../../lib/mileage-acce
 import { clean, uuid, validateTrips } from "../../../../lib/mileage.mjs";
 import { normalizeMileageSignature } from "../../../../lib/mileage-signature.mjs";
 import { googleMileageAllowed } from "../../../../lib/google-mileage-lookup.mjs";
+import { mileageReviewWarning, notifyMileageReview } from "../../../../lib/mileage-email.js";
 import { calendarDay, easternShiftDefaults } from "../../../../lib/shift-dates.mjs";
 import { listOwnedSharedMileageRoutes, listPersonalMileageRoutes, listStandaloneMileageGoals, parsePersonalMileageRoute, workerMileageEnrollment, workerMileageToolsEnabled } from "../../../../lib/mileage-worker-tools.mjs";
 
@@ -100,13 +101,20 @@ async function submitWorkerClaim({ db, participant, worker, user }, body) {
     p_service_date: date, p_trips: trips, p_signature: signature, p_signed_at: now.toISOString(),
   });
   if (result.error || !result.data) {
-    const prior = await db.from("mileage_worker_claims").select("service_date,trips,worker_signature")
+    const prior = await db.from("mileage_worker_claims").select("service_date,trips,worker_signature,cle_signed_at")
       .eq("id", body.claimId).eq("participant_id", participant.id).eq("worker_id", worker.id).eq("worker_signed_by", user.id).maybeSingle();
     const sameTrips = prior.data?.trips?.length === trips.length && trips.every((trip, index) =>
       ["origin", "destination", "goalId", "purpose", "reportedDistance"].every(k => trip[k] === prior.data.trips[index][k]));
     if (!sameTrips || prior.data.service_date !== date || prior.data.worker_signature !== signature) {
       return bad("The log could not be confirmed. Retry this form or ask your CLE to check for it before starting another.", 409);
     }
+    if (prior.data.cle_signed_at) return json({ message: "This mileage log was already submitted and signed by your CLE." });
+    // Only notify on a newly created log, not a retry of a previously saved one.
+    return json({ message: "This mileage log is already in the CLE portal. No duplicate log was created." });
   }
-  return json({ message: "Mileage log submitted for CLE review. No service note was created and nothing was sent to PPL." });
+  const notified = await notifyMileageReview(db, participant.id, body.claimId, "worker-standalone");
+  if (!notified) console.warn("Standalone mileage review notification failed; the log is still in the CLE portal.");
+  return json({ message: notified
+    ? "Mileage log submitted for CLE review. Nothing was sent to PPL."
+    : "Mileage log submitted. " + mileageReviewWarning });
 }

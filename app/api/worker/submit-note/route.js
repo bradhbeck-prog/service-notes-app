@@ -3,7 +3,7 @@ import { shiftInterval, shiftsOverlap } from "../../../../lib/shift-dates.mjs";
 import { noteMileageDates, validateTrips } from "../../../../lib/mileage.mjs";
 import { mileagePilotAllows } from "../../../../lib/mileage-pilot.mjs";
 import { normalizeMileageSignature } from "../../../../lib/mileage-signature.mjs";
-import { notifyMileageReview } from "../../../../lib/mileage-email.js";
+import { mileageReviewWarning, notifyMileageReview } from "../../../../lib/mileage-email.js";
 import { goalAppliesToServices, validateContinuousBlocks } from "../../../../lib/continuous-service-notes.mjs";
 
 export const runtime = "nodejs";
@@ -252,12 +252,12 @@ export async function POST(request) {
     .eq("id", noteId).eq("status", "draft").select("id, date_completed, signed_at").single();
   if (submitError || !submitted) return json({ noteId, error: "The note remains a draft because final submission could not be completed." }, 500);
 
-  if (mileageTrips) await notifyMileageReview(admin, participantId, noteId).catch(() => {
-    console.error("Mileage review notification failed; the log is still in the CLE portal.");
-  });
+  const reviewEmailConfirmed = !mileageTrips || await notifyMileageReview(admin, participantId, noteId);
+  if (!reviewEmailConfirmed) console.warn("Mileage review notification failed; the log is still in the CLE portal.");
 
   const submittedAtDisplay = easternDateTime(submittedAt);
   return json({ noteId: submitted.id, dateCompleted: submitted.date_completed,
     signedAt: submitted.signed_at, submittedAtDisplay,
-    message: `Service note submitted on ${submittedAtDisplay}.${mileageTrips ? " Mileage is awaiting CLE review." : ""}` }, 201);
+    message: `Service note submitted on ${submittedAtDisplay}.${!reviewEmailConfirmed ? " " + mileageReviewWarning
+      : mileageTrips ? " Mileage is awaiting CLE review." : ""}` }, 201);
 }

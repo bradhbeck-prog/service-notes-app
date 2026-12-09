@@ -90,7 +90,7 @@ async function downloadMileageLog(participantId, id, source) {
   return savePdfDownload(response, "Mileage-Log.pdf");
 }
 
-function GoogleDestinationLookup({ participantId, role, onClose }) {
+function GoogleDestinationLookup({ participantId, role, onClose, addressLabel = "destination" }) {
   const id = useId();
   const [query, setQuery] = useState("");
   const [result, setResult] = useState(null);
@@ -130,8 +130,8 @@ function GoogleDestinationLookup({ participantId, role, onClose }) {
     }
   }
 
-  return <section style={{ ...box, marginTop: 0, marginBottom: 12 }} aria-label="Google destination lookup">
-    <label htmlFor={id}>Search Google for a public destination</label>
+  return <section style={{ ...box, marginTop: 0, marginBottom: 12 }} aria-label={`Google ${addressLabel} lookup`}>
+    <label htmlFor={id}>Search for a public {addressLabel} address</label>
     <small id={id + "-help"}>Search text goes to Google. Enter private addresses directly in the mileage form.</small>
     <input autoFocus id={id} type="search" autoComplete="off" maxLength={100} aria-describedby={id + "-help"}
       placeholder="Business name or part of an address" value={query} style={fieldStyle}
@@ -153,8 +153,8 @@ function GoogleDestinationLookup({ participantId, role, onClose }) {
     </ul>}
     {detail && <p role="status"><strong>{detail.label}</strong><br />{detail.loading ? "Looking up the street address…"
       : detail.error || detail.address || "Google didn’t return a complete street address for this place."}</p>}
-    {(current?.suggestions?.length > 0 || detail) && <small>Google Maps</small>}
-    <p style={{ margin: "8px 0" }}><small>Google results aren’t saved. Enter the street address you’ve independently verified in Destination address.</small></p>
+    {(current?.suggestions?.length > 0 || detail) && <small translate="no" style={{ whiteSpace: "nowrap" }}>Google Maps</small>}
+    <p style={{ margin: "8px 0" }}><small>Enter the verified street address in the {addressLabel} field. Search results aren’t saved.</small></p>
     <button type="button" onClick={onClose}>Close lookup</button>
   </section>;
 }
@@ -209,10 +209,11 @@ function KnownMileageRoutes({ id, participantId, role, onUse, onClose, previewRo
 
 function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, onEdit: change, onRemove, cleOnly, googleLookup, previewRoutes, tripDates }) {
   const [suggestions, setSuggestions] = useState(null);
-  const [lookupOpen, setLookupOpen] = useState(false);
+  const [lookupField, setLookupField] = useState(null);
   const [routesOpen, setRoutesOpen] = useState(false);
   const routesId = useId();
   const routesButton = useRef(null);
+  const pickup = useRef(null);
   const destination = useRef(null);
   const miles = useRef(null);
   const originKey = mileageAddressKey(trip.origin), destinationKey = mileageAddressKey(trip.destination);
@@ -257,6 +258,17 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
     if (mileageAddressKey(trip[key]) === mileageAddressKey(address)) return change({ [key]: address });
     change({ [key]: address, distance: recentDistance || "", distanceEdited: false });
   }
+  function lookup(field, label, fieldRef) {
+    if (!googleLookup) return null;
+    const close = () => { setLookupField(null); fieldRef.current?.focus(); };
+    if (lookupField === field) return previewRoutes
+      ? <p role="status">This account has Google address lookup. The read-only view does not send searches to Google. <button type="button" onClick={close}>Close lookup</button></p>
+      : <GoogleDestinationLookup key={field} participantId={participantId} role={cleOnly ? "cle" : "worker"}
+        addressLabel={label} onClose={close} />;
+    return <button type="button" style={{ marginBottom: 10 }} onClick={() => { setLookupField(field); setRoutesOpen(false); }}>
+      Find {label} address with Google
+    </button>;
+  }
   return <fieldset style={box}>
     <legend>Trip {index + 1}</legend>
     {(tripDates?.length > 1 || (tripDates?.length === 1 && trip.serviceDate && !tripDates.includes(trip.serviceDate))) && <>
@@ -267,8 +279,9 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
       </select></label>
       {tripDates.includes(trip.serviceDate) && <MileageAgeWarning date={trip.serviceDate} />}
     </>}
-    <label>Pickup address<input style={fieldStyle} maxLength={180} value={trip.origin}
-      onChange={e => changeAddress("origin", e.target.value)} /></label>
+    <label>Pickup address<input ref={pickup} style={fieldStyle} maxLength={180} value={trip.origin}
+      autoComplete="off" onChange={e => changeAddress("origin", e.target.value)} /></label>
+    {lookup("origin", "pickup", pickup)}
     {choices.length > 0 && <label>Saved or recent destinations<select style={fieldStyle}
       value={selected?.address || ""}
       onChange={e => {
@@ -282,12 +295,12 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
         <option key={route.address} value={route.address}>{route.address}</option>)}</optgroup>}
     </select></label>}
     <label>Destination address<input ref={destination} style={fieldStyle} maxLength={180} value={trip.destination}
-      onChange={e => changeAddress("destination", e.target.value)} /></label>
+      autoComplete="off" onChange={e => changeAddress("destination", e.target.value)} /></label>
+    {lookup("destination", "destination", destination)}
     <div style={actions}>
       <button ref={routesButton} type="button" aria-expanded={routesOpen} aria-controls={routesOpen ? routesId : undefined}
-        onClick={() => { setRoutesOpen(value => !value); setLookupOpen(false); }}>Known routes</button>
+        onClick={() => { setRoutesOpen(value => !value); setLookupField(null); }}>Known routes</button>
       {home && <button type="button" onClick={() => changeAddress("destination", home)}>Use home as destination</button>}
-      {googleLookup && !lookupOpen && <button type="button" onClick={() => { setLookupOpen(true); setRoutesOpen(false); }}>Look up with Google</button>}
     </div>
     {routesOpen && <KnownMileageRoutes id={routesId} participantId={participantId} role={cleOnly ? "cle" : "worker"} previewRoutes={previewRoutes}
       onClose={() => { setRoutesOpen(false); routesButton.current?.focus(); }}
@@ -298,10 +311,6 @@ function MileageTrip({ participantId, trip, index, goals, home, earlierTrips, on
         setRoutesOpen(false);
         miles.current?.focus();
       }} />}
-    {googleLookup && lookupOpen && (previewRoutes
-      ? <p role="status">This account has Google address lookup. The read-only view does not send searches to Google. <button type="button" onClick={() => setLookupOpen(false)}>Close lookup</button></p>
-      : <GoogleDestinationLookup participantId={participantId} role={cleOnly ? "cle" : "worker"}
-        onClose={() => { setLookupOpen(false); destination.current?.focus(); }} />)}
     <label>Purpose of trip<select style={fieldStyle} value={trip.goalId} onChange={e => change({ goalId: e.target.value })}>
       <option value="">{goals.length ? "Choose a goal" : cleOnly ? "No active goals" : "Check a goal above first"}</option>
       {goals.map(goal => <option key={goal.id} value={goal.id}>{goal.goal_label}</option>)}
@@ -508,22 +517,9 @@ export function MileageAdmin({ participantId, participantName, workers }) {
   </details>;
 }
 
-function SaveMileageWithoutSending({ disabled }) {
-  return <button type="submit" name="mileageDelivery" value="save-only" disabled={disabled}
-    style={{ background: "transparent", border: "1px solid transparent", color: "var(--dn-blue)", font: "inherit",
-      fontSize: ".9em", padding: "8px 10px", minHeight: 44, textDecoration: "underline", cursor: disabled ? "default" : "pointer" }}>
-    Sign and save without sending
-  </button>;
-}
-
-function selectedMileageDelivery(event, emailEnabled) {
-  const choice = event.nativeEvent.submitter?.value;
-  return { sendToPpl: emailEnabled === true && choice === "send", saveWithoutSending: choice === "save-only" };
-}
-
-function MileageApproval({ participantId, log, emailEnabled, cleSigningName, busy, run, readOnly }) {
+function MileageApproval({ participantId, log, emailEnabled, cleSigningName, busy, run, readOnly, linkedReview }) {
   const pad = useRef(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(linkedReview));
   const [nameOverride, setNameOverride] = useState(null);
   const [attested, setAttested] = useState(false), [signed, setSigned] = useState(false);
   const name = nameOverride ?? cleSigningName ?? "";
@@ -539,7 +535,7 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
       return savePdfDownload(response, "Service-Note.pdf");
     }, false);
   }
-  return <details style={box} onToggle={e => {
+  return <details id={linkedReview ? "mileage-review-log" : undefined} open={linkedReview || undefined} style={box} onToggle={e => {
     setOpen(e.currentTarget.open);
     if (!e.currentTarget.open) setSigned(false);
   }}>
@@ -562,7 +558,7 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
       const signature = mileageSignatureImage(pad.current);
       if (!signature) return;
       run(() => mileageRequest("cle", participantId, { body: { action: standalone ? "approve-standalone" : "approve",
-        noteId: log.note_id, name, attested, signature, ...selectedMileageDelivery(event, canEmail) } }));
+        noteId: log.note_id, name, attested, signature, sendToPpl: canEmail && event.nativeEvent.submitter?.value === "send" } }));
     }}>
       <fieldset disabled={busy || readOnly} style={box}>
         <legend>CLE signature</legend>
@@ -576,9 +572,9 @@ function MileageApproval({ participantId, log, emailEnabled, cleSigningName, bus
         <MileageCleSignature pad={pad} onEnd={() => setSigned(!pad.current.isEmpty())} readOnly={readOnly} />
         <div style={actions}><button type="button" onClick={() => { pad.current.clear(); setSigned(false); }}>Clear signature</button>
           <button type="submit" name="mileageDelivery" value={canEmail ? "send" : "sign"}
-            disabled={!attested || !signed || !name.trim()}>{canEmail ? "Sign & email to PPL" : "Approve and sign"}</button>
-          {canEmail && <SaveMileageWithoutSending disabled={!attested || !signed || !name.trim()} />}</div>
-        {canEmail && <p>DreamNote will email the signed PDF to PPL and copy you. Don’t also submit it in MyAccount.</p>}
+            disabled={!attested || !signed || !name.trim()}>{canEmail ? "Sign & email to PPL" : "Approve and sign"}</button></div>
+        <p>{canEmail ? "DreamNote will email the signed PDF to PPL and copy you. Don’t also submit it in MyAccount."
+          : "After signing, download the PDF from Saved mileage logs and submit it to PPL yourself."}</p>
       </fieldset>
     </form>}
   </details>;
@@ -603,7 +599,7 @@ function CleOwnMileage({ participantId, settings, name, busy, emailEnabled, onSu
     if (!signature) return;
     claimId.current ??= crypto.randomUUID();
     await onSubmit({ action: "cle-submit", claimId: claimId.current, serviceDate: date, trips, attested, signature,
-      ...selectedMileageDelivery(event, emailEnabled) });
+      sendToPpl: emailEnabled === true && event.nativeEvent.submitter?.value === "send" });
   }}>
     <fieldset disabled={busy} style={box}>
       <legend>Log my own mileage</legend>
@@ -621,7 +617,6 @@ function CleOwnMileage({ participantId, settings, name, busy, emailEnabled, onSu
       <div style={actions}>
         <button type="submit" name="mileageDelivery" value={emailEnabled ? "send" : "sign"}
           disabled={readOnly || !date || !attested || !signed || !trips.length}>{emailEnabled ? "Sign & email to PPL" : "Sign and save mileage log"}</button>
-        {emailEnabled && <SaveMileageWithoutSending disabled={readOnly || !date || !attested || !signed || !trips.length} />}
         <button type="button" onClick={onCancel}>Cancel</button>
       </div>
       <p>{emailEnabled ? "DreamNote will email the signed PDF to PPL and copy you. Don’t also submit it in MyAccount."
@@ -630,7 +625,7 @@ function CleOwnMileage({ participantId, settings, name, busy, emailEnabled, onSu
   </form>;
 }
 
-export function MileageCle({ participantId, style, readOnly = false }) {
+export function MileageCle({ participantId, style, readOnly = false, review }) {
   const [data, setData] = useState(null), [busy, setBusy] = useState(false), [status, setStatus] = useState("");
   const [ownOpen, setOwnOpen] = useState(false), [page, setPage] = useState(0);
   const [teamRoutesOpen, setTeamRoutesOpen] = useState(false);
@@ -638,8 +633,20 @@ export function MileageCle({ participantId, style, readOnly = false }) {
   const teamRoutesButton = useRef(null);
   const [downloadReady, setDownloadReady] = useState(null), [manualForm, setManualForm] = useState(false);
   const archive = useRef(null);
+  const panel = useRef(null);
   const issue = useRef(null);
   useEffect(() => { if (manualForm) issue.current?.focus(); }, [manualForm]);
+  const linked = log => log.note_id === review?.id && log.source === review?.source;
+  const reviewIsSigned = Boolean(review && data?.history.some(linked));
+  const reviewReady = Boolean(review && data);
+  useEffect(() => {
+    if (!reviewReady || !panel.current) return;
+    panel.current.open = true;
+    if (reviewIsSigned && archive.current) archive.current.open = true;
+    const target = panel.current.querySelector("#mileage-review-log > summary");
+    if (target) target.focus();
+    else panel.current.scrollIntoView({ block: "start" });
+  }, [review, reviewReady, reviewIsSigned]);
   useEffect(() => {
     const controller = new AbortController();
     const request = readOnly ? readAdminMileageView(participantId, { view: "cle", signal: controller.signal })
@@ -684,7 +691,7 @@ export function MileageCle({ participantId, style, readOnly = false }) {
   }
   if (!data) return null;
   const pending = data.logs.filter(log => !log.cle_signed_at).length;
-  return <details style={{ ...box, ...style }}>
+  return <details ref={panel} style={{ ...box, ...style }}>
     <summary><strong>Transportation mileage{pending ? ` · ${pending} to review` : ""}</strong></summary>
     {readOnly && <p>Read-only CLE view. Try the mileage form and known routes. Signing, sending, downloads, and settings changes are disabled here.</p>}
     {data.ready ? <label><input type="checkbox" checked={data.enabled} disabled={busy || readOnly}
@@ -714,13 +721,15 @@ export function MileageCle({ participantId, style, readOnly = false }) {
       : <p>No goals are available for standalone mileage. Ask your DreamNote administrator to check the participant’s mileage goals.</p>
       : data.ready && <p>To log your own mileage, ask your administrator to save your CLE name and PPL ID.</p>}
     {pending > 0 && <h3>Worker mileage to review</h3>}
+    {review && !data.logs.some(linked) && !data.history.some(linked) &&
+      <p role="status">This log isn’t in the review list. If it’s already signed, check Saved mileage logs.</p>}
     {data.logs.map(log => <MileageApproval key={`${log.source}:${log.note_id}`} {...{ participantId, log, busy, run, readOnly }}
-      cleSigningName={data.cleSigningName} emailEnabled={data.emailEnabled} />)}
+      linkedReview={linked(log)} cleSigningName={data.cleSigningName} emailEnabled={data.emailEnabled} />)}
     <details ref={archive} style={box}>
       <summary><strong>Saved mileage logs</strong></summary>
       {!data.history.length && <p>No signed mileage logs yet.</p>}
       {data.history.map(log => <MileageApproval key={`${log.source}:${log.note_id}`} {...{ participantId, log, busy, run, readOnly }}
-        emailEnabled={data.emailEnabled} />)}
+        linkedReview={linked(log)} emailEnabled={data.emailEnabled} />)}
       {data.more && <button type="button" disabled={busy} onClick={loadHistory}>Load older logs</button>}
     </details>
   </details>;
