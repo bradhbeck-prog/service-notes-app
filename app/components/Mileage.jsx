@@ -73,7 +73,7 @@ const fieldStyle = { display: "block", width: "100%", boxSizing: "border-box", m
 const actions = { display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0 12px" };
 const total = (trips) => trips.reduce((sum, trip) => sum + (trip.miles ?? wholeMiles(trip.distance) ?? 0), 0);
 const showDate = (value) => value.split("-").slice(1).concat(value.slice(0, 4)).join("/");
-const blankPplForm = "https://pplfirst.com/wp-content/uploads/2026/10/Transportation-Mileage-Log-FILLABLE.pdf";
+const blankPplForm = "/api/mileage/blank-form";
 
 async function savePdfDownload(response, fallback) {
   const url = URL.createObjectURL(await response.blob());

@@ -87,7 +87,7 @@ test("any exact reverse leg can reuse earlier miles without guessing a different
   assert.equal(reverseTripDistance(returning, [{ ...trip, distance: "" }]), null);
   assert.equal(reverseTripDistance({ origin: trip.origin, destination: trip.origin }, places), null);
 });
-test("the approved October form includes all three pages, all eight trips and both signatures", async () => {
+test("the mileage form includes all three pages, all eight trips and both signatures", async () => {
   const log = {
     worker_identity: { first_name: "Jamie", last_name: "Example", ppl_id: "W00001" },
     participant_identity: { first_name: "Jordan", last_name: "Example", ppl_id: "P00002" },
