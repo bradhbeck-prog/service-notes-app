@@ -332,14 +332,14 @@ function MileageAgeWarning({ date }) {
   </p> : null;
 }
 
-export function MileageTrips({ participantId, shiftDate, settings, eligible, trips, goals, onChange, cleOnly = false, tripDates }) {
-  if (!eligible && !trips.length) return null;
+export function MileageTrips({ participantId, shiftDate, settings, eligible, trips, goals, onChange, cleOnly = false, tripDates, unavailableReason }) {
+  if (!eligible && !trips.length && !unavailableReason) return null;
   const ids = trips.map((trip, index) => trip.key || index);
   const displayDate = tripDates ? (tripDates.length === 1 ? tripDates[0] : "") : shiftDate;
   return <section style={box} aria-label="Transportation mileage">
     {!cleOnly && <h3 style={{ marginTop: 0 }}>Transportation mileage</h3>}
-    {!eligible ? <><p>Mileage cannot be included for this shift. If needed, use a separate paper log.</p>
-      <button type="button" onClick={() => onChange([])}>Remove mileage from this note</button></> : !trips.length ? (
+    {!eligible ? <><p role="status">{unavailableReason || "Mileage cannot be included for this shift."}</p>
+      {trips.length > 0 && <button type="button" onClick={() => onChange([])}>Remove mileage from this note</button>}</> : !trips.length ? (
       <button type="button" onClick={() => onChange([{ ...newTrip(settings.home), key: crypto.randomUUID() }])}>Add mileage</button>
     ) : <>
       <p>{displayDate && !cleOnly ? `${showDate(displayDate)} · ` : ""}Add one line per one-way trip with the participant in the vehicle.</p>

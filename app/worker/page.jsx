@@ -14,7 +14,8 @@ import { easternShiftDefaults, shiftInterval, suggestedEndDate } from "../../lib
 import { noteGoalGroups } from "../../lib/goal-category-order.mjs";
 import { MileageLookupPractice, MileageTrips, mileageRequest, mileageSignatureImage } from "../components/Mileage";
 import { WorkerMileage, workerMileageRequest } from "../components/WorkerMileage";
-import { noteMileageDates, MILEAGE_ATTESTATION, validateTrips } from "../../lib/mileage.mjs";
+import { noteMileageDates, noteMileageUnavailableReason, MILEAGE_ATTESTATION, validateTrips } from "../../lib/mileage.mjs";
+import { activitiesSupportPrompt } from "../../lib/note-form-copy.mjs";
 import { MAX_SERVICE_BLOCKS, eligibleContinuousServices, goalAppliesToServices, nextServiceBlock, serviceBlock, validateContinuousBlocks } from "../../lib/continuous-service-notes.mjs";
 
 const DEFAULT_PROMPT_LEVELS = [
@@ -155,8 +156,10 @@ const firstBlock = { service, location, startDate: shiftDate, endDate: shiftEndD
 const multipleBlocks = additionalBlocks.length > 0;
 const serviceSegments = multipleBlocks ? [firstBlock, ...additionalBlocks.map(serviceBlock)] : [];
 const hasMileage = mileageTrips.length > 0;
-const mileageDates = noteMileageDates(multipleBlocks ? serviceSegments : [firstBlock]);
-const canAddMileage = mileageSettings?.enabled && mileageSettings.ready && mileageDates.length > 0;
+const mileageBlocks = multipleBlocks ? serviceSegments : [firstBlock];
+const mileageDates = noteMileageDates(mileageBlocks);
+const hasMileageSetup = mileageSettings?.enabled && mileageSettings.ready;
+const canAddMileage = hasMileageSetup && mileageDates.length > 0;
 const mileageSignatureKey = hasMileage ? JSON.stringify(multipleBlocks ? serviceSegments : [firstBlock]) : "";
 
 useEffect(() => {
@@ -1075,7 +1078,7 @@ if (selectedParticipant) {
               marginBottom: 8,
             }}
           >
-            What activities were completed, what support was given, and what progress was made?
+            {activitiesSupportPrompt}
           </label>
 
           <textarea
@@ -1100,6 +1103,7 @@ if (selectedParticipant) {
         {mileageSettings?.googleLookupPractice && <MileageLookupPractice key={selectedParticipant.id} participantId={selectedParticipant.id} />}
         <MileageTrips participantId={selectedParticipant.id} shiftDate={shiftDate}
           settings={mileageSettings} eligible={canAddMileage} trips={mileageTrips} tripDates={mileageDates}
+          unavailableReason={hasMileageSetup && !canAddMileage ? noteMileageUnavailableReason(mileageBlocks) : undefined}
           goals={visibleGoals.filter(goal => selectedGoals.includes(String(goal.id)))} onChange={changeMileage} />
         <div style={{ marginTop: 20 }}>
           <label
